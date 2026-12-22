@@ -14,6 +14,101 @@ import (
 	"github.com/skudra-go/ant/qb"
 )
 
+type pivotModels map[qb.TableRef][]*meta.Model
+
+type pivotModelsKey struct{}
+
+func filteredPivotModels(models []*meta.Model) (pivotModels, error) {
+	var pivots pivotModels
+
+	for _, model := range models {
+		if len(model.Filters) != 0 {
+			if pivots == nil {
+				pivots = make(pivotModels)
+			}
+
+			pivots[*model.Table] = nil
+		}
+	}
+
+	for _, model := range models {
+		table := *model.Table
+		if candidates, ok := pivots[table]; ok {
+			pivots[table] = append(candidates, model)
+		}
+	}
+
+	for _, owner := range models {
+		for _, relation := range owner.Relations {
+			if relation.Pivot == nil {
+				continue
+			}
+
+			if _, err := pivots.model(relation.Pivot); err != nil {
+				return nil, fmt.Errorf("%s.%s: %w", owner.Type.Name(), relation.Name, err)
+			}
+		}
+	}
+
+	return pivots, nil
+}
+
+func (models pivotModels) model(p *meta.Pivot) (*meta.Model, error) {
+	if p.Middle != nil {
+		return p.Middle, nil
+	}
+
+	var filtered *meta.Model
+
+	matches := 0
+
+	for _, model := range models[*p.Table] {
+		if model.Column(p.Local) == nil || model.Column(p.Foreign) == nil {
+			continue
+		}
+
+		if len(model.Filters) != 0 {
+			filtered = model
+		}
+
+		matches++
+	}
+
+	if filtered != nil && matches > 1 {
+		return nil, fmt.Errorf(
+			"%w: several models for filtered join table %s",
+			ErrBadSchema,
+			p.Table.Name,
+		)
+	}
+
+	return filtered, nil
+}
+
+func relatedPivotConditions(p *meta.Pivot, alias string, match qb.Compare) []qb.Cond {
+	if p.Middle != nil {
+		return append([]qb.Cond{match}, modelFilters(source{model: p.Middle, alias: alias}, nil)...)
+	}
+
+	return []qb.Cond{qb.Lazy{
+		Build: func(ctx context.Context) (qb.Cond, error) {
+			models, _ := ctx.Value(pivotModelsKey{}).(pivotModels)
+
+			model, err := models.model(p)
+			if err != nil {
+				return nil, err
+			}
+
+			filters := modelFilters(source{model: model, alias: alias}, nil)
+			if len(filters) == 0 {
+				return match, nil
+			}
+
+			return qb.And{Children: append([]qb.Cond{match}, filters...)}, nil
+		},
+	}}
+}
+
 // pivotKeys resolves a many-to-many relation for one owner and its targets.
 func pivotKeys[T, R any](
 	h Handle,

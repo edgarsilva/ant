@@ -475,6 +475,12 @@ func loadPivot[R any](
 	}
 
 	p := r.Pivot
+
+	model, err := sub.state.pivots.model(p)
+	if err != nil {
+		return nil, nil, err
+	}
+
 	field := link.Foreign
 	limited := sub.limit != nil || sub.offset != nil
 
@@ -495,23 +501,26 @@ func loadPivot[R any](
 	}
 
 	targets := &parentKeys{}
+	filters := modelFilters(source{model: model}, nil)
 
 	for batch := range slices.Chunk(groups.keys, loadSize(sub.state.dialect)) {
 		values := boundKeys(batch)
 
 		stmt := &qb.Select{
 			Columns: []qb.Selected{
-				{Value: qb.Column{Name: p.Local}},
-				{Value: qb.Column{Name: p.Foreign}},
+				{Value: qb.Column{Table: p.Table, Name: p.Local}},
+				{Value: qb.Column{Table: p.Table, Name: p.Foreign}},
 			},
 			From: qb.Source{Table: p.Table},
 			Where: []qb.Cond{
-				qb.In{Left: qb.Column{Name: p.Local}, Values: values, Array: true},
+				qb.In{Left: qb.Column{Table: p.Table, Name: p.Local}, Values: values, Array: true},
 			},
 		}
 
 		if limited {
-			stmt = sub.pivotWindow(p, link, field, values)
+			stmt = sub.pivotWindow(p, model, link, field, values)
+		} else {
+			stmt.Where = append(stmt.Where, filters...)
 		}
 
 		rows, err := sub.state.query(ctx, stmt)
@@ -545,6 +554,7 @@ func loadPivot[R any](
 // key of the related rows that q's Limit and Offset keep for it.
 func (q *Query[T]) pivotWindow(
 	p *meta.Pivot,
+	model *meta.Model,
 	link meta.Link,
 	key *meta.Field,
 	values []qb.Expr,
@@ -577,6 +587,7 @@ func (q *Query[T]) pivotWindow(
 	})
 
 	inner.Where = append(slices.Clip(inner.Where), qb.In{Left: owner, Values: values, Array: true})
+	inner.Where = append(inner.Where, modelFilters(source{model: model, alias: pivot}, nil)...)
 
 	return q.window(inner, []qb.Selected{
 		{Value: qb.Column{Alias: partitionAlias, Name: parent}},

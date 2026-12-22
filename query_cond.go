@@ -755,16 +755,16 @@ func relatedSelect(
 	if p := r.Pivot; p != nil {
 		const pivot = "ant_related_pivot"
 
+		match := qb.Compare{
+			Left:  qb.Column{Alias: pivot, Name: p.Foreign},
+			Op:    qb.OpEq,
+			Right: inner,
+		}
+
 		stmt.Joins = []qb.Join{
 			{
 				Source: qb.Source{Table: p.Table, Alias: pivot},
-				On: []qb.Cond{
-					qb.Compare{
-						Left:  qb.Column{Alias: pivot, Name: p.Foreign},
-						Op:    qb.OpEq,
-						Right: inner,
-					},
-				},
+				On:     relatedPivotConditions(p, pivot, match),
 			},
 		}
 

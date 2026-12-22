@@ -657,7 +657,7 @@ func (t *Table[T]) upsertRows(
 		)
 	}
 
-	text, args, err := t.state.dialect.Render(qb.Contextual{Context: ctx, Statement: stmt})
+	text, args, err := t.state.render(ctx, stmt)
 	if err != nil {
 		return nil, err
 	}

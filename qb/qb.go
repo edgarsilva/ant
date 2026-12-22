@@ -356,17 +356,37 @@ func (q requalify) matches(c Column) bool {
 // related returns a relation's subquery with the columns it takes from outside
 // moved.
 func (q requalify) related(s *Select) *Select {
-	if q.table == nil && s.From.Alias == q.from {
-		return s // it names its own table so, which hides the one outside
+	if q.table == nil && selectHasAlias(s, q.from) {
+		return s
 	}
 
-	if s.From.Alias == q.to {
-		renamed := requalify{from: q.to, to: nextAlias(q.to)}
+	if selectHasAlias(s, q.to) {
+		alias := nextAlias(q.to)
+		for selectHasAlias(s, alias) {
+			alias = nextAlias(alias)
+		}
+
+		renamed := requalify{from: q.to, to: alias}
 		s = renamed.inside(s)
-		s.From.Alias = renamed.to
+
+		if s.From.Alias == q.to {
+			s.From.Alias = alias
+		}
+
+		for i := range s.Joins {
+			if s.Joins[i].Source.Alias == q.to {
+				s.Joins[i].Source.Alias = alias
+			}
+		}
 	}
 
 	return q.inside(s)
+}
+
+func selectHasAlias(s *Select, alias string) bool {
+	return s.From.Alias == alias || slices.ContainsFunc(s.Joins, func(j Join) bool {
+		return j.Source.Alias == alias
+	})
 }
 
 // inside returns a copy of s with the columns its clauses name moved.
