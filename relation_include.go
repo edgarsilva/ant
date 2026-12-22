@@ -576,7 +576,7 @@ func (q *Query[T]) pivotWindow(
 
 	inner.Joins = append(slices.Clip(inner.Joins), qb.Join{
 		Kind:   qb.InnerJoin,
-		Source: qb.Source{Table: p.Table, Alias: pivot},
+		Source: pivotSource(p, pivot, modelFilters(source{model: model}, nil)),
 		On: []qb.Cond{
 			qb.Compare{
 				Left:  qb.Column{Alias: pivot, Name: p.Foreign},
@@ -587,7 +587,6 @@ func (q *Query[T]) pivotWindow(
 	})
 
 	inner.Where = append(slices.Clip(inner.Where), qb.In{Left: owner, Values: values, Array: true})
-	inner.Where = append(inner.Where, modelFilters(source{model: model, alias: pivot}, nil)...)
 
 	return q.window(inner, []qb.Selected{
 		{Value: qb.Column{Alias: partitionAlias, Name: parent}},

@@ -28,7 +28,7 @@ type pivotModelGrade struct {
 }
 
 func (pivotModelGrade) Configure(b *ant.ModelBuilder[pivotModelGrade]) {
-	b.Table("pivot_model_grades")
+	b.Table("ANT_RELATED")
 
 	b.Filter("grade_threshold", func(ctx context.Context) ant.Cond {
 		minimum, _ := ctx.Value(gradeThreshold{}).(int)
@@ -47,6 +47,12 @@ func (pivotModelGrade) Configure(b *ant.ModelBuilder[pivotModelGrade]) {
 
 		return ant.Cond{}
 	})
+
+	b.Filter("note", func(ctx context.Context) ant.Cond {
+		filter, _ := ctx.Value(gradeNoteFilter{}).(ant.Cond)
+
+		return filter
+	})
 }
 
 type pivotModelStudent struct {
@@ -61,7 +67,7 @@ func (pivotModelStudent) Configure(b *ant.ModelBuilder[pivotModelStudent]) {
 	b.Table("pivot_model_students")
 
 	b.ManyToMany(&PivotModelStudents.Grades).
-		Through("pivot_model_grades").
+		Through("ANT_RELATED").
 		PivotColumns("student_id", "course_id")
 
 	b.HasManyThrough(
@@ -82,7 +88,8 @@ func (pivotModelCourse) Configure(b *ant.ModelBuilder[pivotModelCourse]) {
 
 type pivotModelNote struct {
 	ant.Base
-	GradeID int64
+	GradeID  int64
+	Reviewed bool
 }
 
 var (
@@ -112,7 +119,7 @@ type alternateGrade struct {
 }
 
 func (alternateGrade) Configure(b *ant.ModelBuilder[alternateGrade]) {
-	b.Table("pivot_model_grades")
+	b.Table("ANT_RELATED")
 }
 
 func TestConformanceAmbiguousFilteredJoinModel(t *testing.T) {
@@ -130,6 +137,7 @@ func TestConformanceAmbiguousFilteredJoinModel(t *testing.T) {
 
 type gradeThreshold struct{}
 type requireReviewedGrade struct{}
+type gradeNoteFilter struct{}
 
 func TestConformanceRelationFiltersOnJoinModel(t *testing.T) {
 	testdb.ForEach(t, func(t *testing.T, target testdb.Target) {
@@ -153,7 +161,14 @@ func TestConformanceRelationFiltersOnJoinModel(t *testing.T) {
 			}
 
 			require.NoError(t, db.Grades.Insert(ctx, grade))
-			require.NoError(t, db.Notes.Insert(ctx, &pivotModelNote{GradeID: grade.ID}))
+
+			require.NoError(
+				t,
+				db.Notes.Insert(
+					ctx,
+					&pivotModelNote{GradeID: grade.ID, Reviewed: title == "visible"},
+				),
+			)
 
 			if title == "deleted" {
 				require.NoError(t, db.Grades.DeleteByID(ctx, grade.ID))
@@ -256,6 +271,54 @@ func TestConformanceRelationFiltersOnJoinModel(t *testing.T) {
 			Where(ant.Has(&PivotModelStudents.Grades, hidden)).Exists(ctx)
 		require.NoError(t, err)
 		require.False(t, found)
+
+		note := db.Notes.Where(
+			ant.EqCol(&PivotModelNotes.GradeID, &PivotModelGrades.ID),
+			ant.Eq(&PivotModelNotes.Reviewed, true),
+		)
+
+		for name, filter := range map[string]ant.Cond{
+			"exists": ant.Exists(note),
+			"in":     ant.InSub(&PivotModelGrades.ID, ant.SubOf(note, &PivotModelNotes.GradeID)),
+			"scalar": ant.Col(&PivotModelGrades.ID).EqExpr(ant.SubOf(note, &PivotModelNotes.GradeID).Expr()),
+		} {
+			t.Run(name, func(t *testing.T) {
+				filtered := context.WithValue(t.Context(), gradeNoteFilter{}, filter)
+
+				found, err := query.Exists(filtered)
+				require.NoError(t, err)
+				require.False(t, found)
+
+				found, err = db.Students.Where(ant.Has(&PivotModelStudents.Grades)).Exists(filtered)
+				require.NoError(t, err)
+				require.True(t, found)
+
+				got, err := db.Students.Include(&PivotModelStudents.Grades, func(q *ant.Query[pivotModelCourse]) *ant.Query[pivotModelCourse] {
+					return q.OrderBy(&PivotModelCourses.Title).Limit(1)
+				}).
+					Find(filtered, owner.ID)
+				require.NoError(t, err)
+				require.Len(t, got.Grades, 1)
+				require.Equal(t, "visible", got.Grades[0].Title)
+
+				count, err := db.Students.Query().
+					JoinMany(&PivotModelStudents.Grades).
+					Count(filtered)
+				require.NoError(t, err)
+				require.EqualValues(t, 1, count)
+
+				joined := db.Grades.Query().
+					JoinOn[pivotModelStudent](ant.EqCol(&PivotModelGrades.StudentID, &PivotModelStudents.ID))
+				found, err = joined.Where(ant.Has(&PivotModelStudents.Grades, hidden)).
+					Exists(filtered)
+				require.NoError(t, err)
+				require.False(t, found)
+
+				found, err = joined.Where(ant.Has(&PivotModelStudents.Grades)).Exists(filtered)
+				require.NoError(t, err)
+				require.True(t, found)
+			})
+		}
 	})
 }
 

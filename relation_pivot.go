@@ -85,12 +85,33 @@ func (models pivotModels) model(p *meta.Pivot) (*meta.Model, error) {
 	return filtered, nil
 }
 
-func relatedPivotConditions(p *meta.Pivot, alias string, match qb.Compare) []qb.Cond {
-	if p.Middle != nil {
-		return append([]qb.Cond{match}, modelFilters(source{model: p.Middle, alias: alias}, nil)...)
+func pivotSource(p *meta.Pivot, alias string, filters []qb.Cond) qb.Source {
+	if len(filters) == 0 {
+		return qb.Source{Table: p.Table, Alias: alias}
 	}
 
-	return []qb.Cond{qb.Lazy{
+	columns := []qb.Selected{{Value: qb.Column{Table: p.Table, Name: p.Local}}}
+
+	if p.Foreign != p.Local {
+		columns = append(columns, qb.Selected{Value: qb.Column{Table: p.Table, Name: p.Foreign}})
+	}
+
+	return qb.Source{
+		Alias: alias,
+		Sub: &qb.Select{
+			Columns: columns,
+			From:    qb.Source{Table: p.Table},
+			Where:   filters,
+		},
+	}
+}
+
+func relatedPivotSource(p *meta.Pivot, alias string) qb.Source {
+	if p.Middle != nil {
+		return pivotSource(p, alias, modelFilters(source{model: p.Middle}, nil))
+	}
+
+	return pivotSource(p, alias, []qb.Cond{qb.Lazy{
 		Build: func(ctx context.Context) (qb.Cond, error) {
 			models, _ := ctx.Value(pivotModelsKey{}).(pivotModels)
 
@@ -99,14 +120,9 @@ func relatedPivotConditions(p *meta.Pivot, alias string, match qb.Compare) []qb.
 				return nil, err
 			}
 
-			filters := modelFilters(source{model: model, alias: alias}, nil)
-			if len(filters) == 0 {
-				return match, nil
-			}
-
-			return qb.And{Children: append([]qb.Cond{match}, filters...)}, nil
+			return qb.And{Children: modelFilters(source{model: model}, nil)}, nil
 		},
-	}}
+	}})
 }
 
 // pivotKeys resolves a many-to-many relation for one owner and its targets.

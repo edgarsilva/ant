@@ -743,6 +743,10 @@ func relatedSelect(
 		alias = fmt.Sprintf("%s_%d", relatedAlias, depth-1)
 	}
 
+	if strings.EqualFold(alias, r.Owner.Table.Name) {
+		alias += "_inner"
+	}
+
 	inner := link.Target.Col(link.Foreign)
 	inner.Alias = alias
 
@@ -753,7 +757,10 @@ func relatedSelect(
 	}
 
 	if p := r.Pivot; p != nil {
-		const pivot = "ant_related_pivot"
+		pivot := "ant_related_pivot"
+		if strings.EqualFold(pivot, r.Owner.Table.Name) {
+			pivot += "_inner"
+		}
 
 		match := qb.Compare{
 			Left:  qb.Column{Alias: pivot, Name: p.Foreign},
@@ -763,8 +770,8 @@ func relatedSelect(
 
 		stmt.Joins = []qb.Join{
 			{
-				Source: qb.Source{Table: p.Table, Alias: pivot},
-				On:     relatedPivotConditions(p, pivot, match),
+				Source: relatedPivotSource(p, pivot),
+				On:     []qb.Cond{match},
 			},
 		}
 

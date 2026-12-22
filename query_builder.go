@@ -217,8 +217,8 @@ func joinRelation(b *builder, kind qb.JoinKind, target source, r *meta.Relation,
 
 		b.joins = append(b.joins, qb.Join{
 			Kind:   kind,
-			Source: qb.Source{Table: p.Table, Alias: alias},
-			On:     relatedPivotConditions(p, alias, match),
+			Source: relatedPivotSource(p, alias),
+			On:     []qb.Cond{match},
 		})
 
 		b.joined = append(b.joined, s)
