@@ -535,9 +535,53 @@ type Link struct {
 // Link resolves the relation from configuration and conventions, once.
 // Configure both models first.
 func (r *Relation) Link() (Link, error) {
-	r.linkOnce.Do(func() { r.link, r.linkErr = r.resolve() })
+	r.linkOnce.Do(func() {
+		r.link, r.linkErr = r.resolve()
+
+		if r.linkErr != nil || r.Pivot != nil {
+			return
+		}
+
+		link := r.link
+		local, foreign := plainKeyKind(link.Local.Type), plainKeyKind(link.Foreign.Type)
+
+		if local == reflect.String && integerKeyKind(foreign) ||
+			foreign == reflect.String && integerKeyKind(local) {
+			r.link = Link{}
+
+			r.linkErr = fmt.Errorf(
+				"%w: %s.%s relates %s.%s (%s) to %s.%s (%s): integer and text keys cannot be matched; "+
+					"use keys of the same kind or name a compatible field with References",
+				errs.ErrBadSchema,
+				r.Owner.Type.Name(),
+				r.Name,
+				r.Owner.Type.Name(),
+				link.Local.Name,
+				link.Local.Type,
+				link.Target.Type.Name(),
+				link.Foreign.Name,
+				link.Foreign.Type,
+			)
+		}
+	})
 
 	return r.link, r.linkErr
+}
+
+func plainKeyKind(t reflect.Type) reflect.Kind {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+
+	if reflect.PointerTo(t).Implements(valuerType) {
+		return reflect.Invalid
+	}
+
+	return t.Kind()
+}
+
+func integerKeyKind(kind reflect.Kind) bool {
+	return kind >= reflect.Int && kind <= reflect.Uint64 || kind == reflect.Uintptr
 }
 
 func (r *Relation) resolve() (Link, error) {

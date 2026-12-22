@@ -309,9 +309,6 @@ func TestConformanceUnixMilli(t *testing.T) {
 	})
 }
 
-// On SQLite a time is stored as text that SQLite's own date functions read, so
-// raw SQL over it and Past, which compares with CURRENT_TIMESTAMP, find the row.
-// Before, the driver wrote Go's time.String, and date() gave NULL (#216).
 func TestConformanceSQLiteTimesReadBySQLite(t *testing.T) {
 	testdb.ForOnly(t, []string{"sqlite"}, func(t *testing.T, target testdb.Target) {
 		app := fixture.OpenApp(t, target)

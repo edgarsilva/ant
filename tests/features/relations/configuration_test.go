@@ -1,6 +1,9 @@
 package relations
 
 import (
+	"database/sql"
+	"database/sql/driver"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -26,12 +29,13 @@ func (Author) Configure(b *ant.ModelBuilder[Author]) {
 
 type Volume struct {
 	ID       int64
-	WriterID int64
+	WriterID int32
 	Title    string
 	Writer   *Author
 }
 
 func (Volume) Configure(b *ant.ModelBuilder[Volume]) {
+	b.Column(&Volumes.WriterID).Type("bigint")
 	b.BelongsTo(&Volumes.Writer).ForeignKey(&Volumes.WriterID)
 }
 
@@ -72,7 +76,7 @@ func TestConfiguredRelations(t *testing.T) {
 		ctx := t.Context()
 		ada := &Author{Handle: "ada"}
 		require.NoError(t, db.Authors.Insert(ctx, ada))
-		require.NoError(t, db.Volumes.Insert(ctx, &Volume{WriterID: ada.ID, Title: "Notes"}))
+		require.NoError(t, db.Volumes.Insert(ctx, &Volume{WriterID: int32(ada.ID), Title: "Notes"}))
 
 		require.NoError(
 			t,
@@ -125,4 +129,112 @@ func TestRelationWithNoForeignKey(t *testing.T) {
 	require.ErrorIs(t, err, ant.ErrNoForeignKey)
 	_, _, err = table.Where(ant.Has(&Orphans.Strays)).ToSQL()
 	require.ErrorIs(t, err, ant.ErrNoForeignKey)
+}
+
+type Artist struct {
+	ID      uint
+	Reviews []Review
+}
+
+type Review struct {
+	ID        int64
+	OwnerID   *string
+	OwnerType string
+	Artist    *Artist
+}
+
+var Artists = ant.Fields[Artist]()
+var Reviews = ant.Fields[Review]()
+
+func (Artist) Configure(b *ant.ModelBuilder[Artist]) {
+	b.HasMany(&Artists.Reviews).ForeignKey(&Reviews.OwnerID).Morph(&Reviews.OwnerType, "artist")
+}
+
+func (Review) Configure(b *ant.ModelBuilder[Review]) {
+	b.BelongsTo(&Reviews.Artist).ForeignKey(&Reviews.OwnerID).Morph(&Reviews.OwnerType, "artist")
+}
+
+func TestRelationWithIntegerAndTextKeys(t *testing.T) {
+	type GalleryDB struct {
+		ant.Context
+		Artists ant.Table[Artist]
+		Reviews ant.Table[Review]
+	}
+
+	_, err := ant.Wrap[GalleryDB](postgres.Dialect, nil)
+	require.ErrorIs(t, err, ant.ErrBadSchema)
+	require.ErrorContains(t, err, "Artist.Reviews")
+	require.ErrorContains(t, err, "Review.Artist")
+	require.ErrorContains(t, err, "Artist.ID (uint)")
+	require.ErrorContains(t, err, "Review.OwnerID (*string)")
+}
+
+type numericKey string
+
+func (k numericKey) Value() (driver.Value, error) {
+	return strconv.ParseInt(string(k), 10, 64)
+}
+
+func (k *numericKey) Scan(src any) error {
+	var n sql.NullInt64
+	if err := n.Scan(src); err != nil {
+		return err
+	}
+
+	*k = numericKey(strconv.FormatInt(n.Int64, 10))
+
+	return nil
+}
+
+type Reviewer struct {
+	ID      int64
+	Ratings []Rating
+	Topics  []Topic
+}
+
+type Rating struct {
+	ID         int64
+	ReviewerID numericKey
+}
+
+var Reviewers = ant.Fields[Reviewer]()
+var Ratings = ant.Fields[Rating]()
+
+func (Reviewer) Configure(b *ant.ModelBuilder[Reviewer]) {
+	b.HasMany(&Reviewers.Ratings).ForeignKey(&Ratings.ReviewerID)
+	b.ManyToMany(&Reviewers.Topics).Through("reviewer_topics")
+}
+
+func (Rating) Configure(b *ant.ModelBuilder[Rating]) {
+	b.Column(&Ratings.ReviewerID).Type("bigint")
+}
+
+func TestRelationKeyStorageTypes(t *testing.T) {
+	type ReviewDB struct {
+		ant.Context
+		Reviewers ant.Table[Reviewer]
+		Ratings   ant.Table[Rating]
+		Topics    ant.Table[Topic]
+	}
+
+	fixture.Each(t, func(t *testing.T, target fixture.Target) {
+		ctx := t.Context()
+		db := fixture.Open[ReviewDB](t, target)
+		require.NoError(t, db.EnsureCreated(ctx))
+
+		reviewer := &Reviewer{}
+		topic := &Topic{ID: "go"}
+
+		require.NoError(t, db.Reviewers.Insert(ctx, reviewer))
+		require.NoError(t, db.Topics.Insert(ctx, topic))
+
+		rating := &Rating{ReviewerID: numericKey(strconv.FormatInt(reviewer.ID, 10))}
+		require.NoError(t, db.Ratings.Insert(ctx, rating))
+		require.NoError(t, ant.Link(ctx, db, reviewer, &Reviewers.Topics, topic))
+
+		got, err := db.Reviewers.Include(&Reviewers.Ratings).Include(&Reviewers.Topics).Single(ctx)
+		require.NoError(t, err)
+		require.Equal(t, []Rating{*rating}, got.Ratings)
+		require.Equal(t, []Topic{*topic}, got.Topics)
+	})
 }

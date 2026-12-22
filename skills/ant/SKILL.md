@@ -235,7 +235,8 @@ one-to-many, `*User` on `Post` is many-to-one. Relation slices hold values (`[]P
 not pointers. When the names don't fit, declare it with `b.HasMany`, `b.HasOne`,
 `b.BelongsTo` or `b.ManyToMany` and `.ForeignKey(&Posts.AuthorID)`. Two relations to
 the same model (`Posts []Article` and `Edited []Article`) are `ErrNoForeignKey` until
-one sets `.ForeignKey`, because both would be guessed onto one key. A relation is not
+one sets `.ForeignKey`, because both would be guessed onto one key. `Open` rejects
+a relation between a plain integer key and a plain text key. A relation is not
 a column, so it can't go in `Where` or `OrderBy`.
 
 For a self-reference, use `HasOne(...).ForeignKey(...)` when the key is on the
@@ -279,6 +280,8 @@ order, compare or add it up: `OrderBy`, `ThenBy`, `Latest`, `Gt` to `Between`,
 `*int`, `sql.Null[T]`, `uuid.UUID`, `decimal.Decimal` or `ant.DeletedAt` field as
 on a plain one. Model money as `decimal.Decimal`. A comparison with a nil pointer
 matches nothing, as in SQL: only `Eq`, `Ne` and `In` turn nil into `IS NULL`.
+`Past` and `Future` compare to a UTC clock on MySQL, MariaDB and SQL Server.
+SQLite binds the host time when it renders each statement.
 `ant.Inc(&Posts.Votes, 1)` on a `Votes *int` counts a NULL from 0, and
 `SumOf` over no rows returns the zero value (nil for a pointer field).
 

@@ -486,13 +486,15 @@ func eachField[V comparable](v V, fields []*V) []Cond {
 	return conds
 }
 
-// Past matches rows where a time column is before the database's current time.
+// Past matches rows where a time column is before the current time.
+// SQLite uses the host clock when the query is rendered.
 // The field is a time of any Go type, such as a time.Time, a *time.Time, an
 // sql.Null[time.Time] or ant.DeletedAt, and a NULL one matches nothing, here
 // and in Future and Today.
 func Past[V any](field *V) Cond { return Col(field).LtExpr(Expr[V]{node: qb.Now{}}) }
 
-// Future matches rows where a time column is after the database's current time.
+// Future matches rows where a time column is after the current time.
+// SQLite uses the host clock when the query is rendered.
 func Future[V any](field *V) Cond { return Col(field).GtExpr(Expr[V]{node: qb.Now{}}) }
 
 // Today matches rows where a time column falls on the database's current date.

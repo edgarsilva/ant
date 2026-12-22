@@ -8,14 +8,41 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/shopspring/decimal"
+	"github.com/stretchr/testify/require"
 	_ "modernc.org/sqlite"
 
 	"github.com/skudra-go/ant"
 	"github.com/skudra-go/ant/dialect"
 	"github.com/skudra-go/ant/qb"
 )
+
+func TestNowBindsOneHostTimePerStatement(t *testing.T) {
+	stmt := &qb.Select{Columns: []qb.Selected{{Value: qb.Now{}}, {Value: qb.Now{}}}}
+	before := time.Now()
+	text, args, err := Dialect.Render(stmt)
+	require.NoError(t, err)
+	require.Equal(t, "SELECT ?, ?", text)
+	require.Len(t, args, 2)
+	require.Equal(t, args[0], args[1])
+	bound, err := time.Parse(timeLayout, args[0].(string))
+	require.NoError(t, err)
+	require.False(t, bound.Before(before))
+	require.False(t, bound.After(time.Now()))
+
+	require.Eventually(
+		t,
+		func() bool {
+			_, next, err := Dialect.Render(stmt)
+
+			return err == nil && len(next) == 2 && next[0] != args[0] && next[0] == next[1]
+		},
+		time.Second,
+		time.Millisecond,
+	)
+}
 
 // SQLite turns foreign keys off on every new connection, so a data source name
 // that does not say otherwise gives a database that accepts rows pointing at

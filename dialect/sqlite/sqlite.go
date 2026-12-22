@@ -49,10 +49,6 @@ var syntax = dialect.Syntax{
 	// the driver writes with _time_format=sqlite. Without it the driver wrote
 	// Go's time.String, which they read as NULL (#216).
 	TimeLayout: timeLayout,
-	// CURRENT_TIMESTAMP has whole seconds, which as text sorts before a time
-	// stored in the same second with its fraction, so Past missed a row
-	// written a moment ago (#216).
-	Now: "strftime('%Y-%m-%d %H:%M:%f+00:00', 'now')",
 	// A NUMERIC column keeps a decimal as a REAL, which holds 15 significant
 	// digits for sure (#460).
 	DecimalDigits: 15,

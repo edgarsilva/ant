@@ -178,7 +178,8 @@ type Syntax struct {
 	UTCTimes bool
 	// Now, if set, is the current time as SQL, in the layout times are stored
 	// in, for a database whose CURRENT_TIMESTAMP compares wrongly with them.
-	// Empty is CURRENT_TIMESTAMP.
+	// Without an override, SQLite binds the host clock in
+	// TimeLayout; other dialects use CURRENT_TIMESTAMP.
 	Now string
 	// TimeLayout, if set, binds a time as text in this layout, after UTCTimes
 	// has put it in UTC, for a database that stores a time as text and whose

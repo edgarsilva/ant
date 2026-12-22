@@ -48,6 +48,7 @@ var syntax = dialect.Syntax{
 	RetryEndsTx:        true,
 	RecursiveUnionAll:  true,
 	UTCTimes:           true,
+	Now:                "SYSUTCDATETIME()",
 	// A VALUES list takes 1000 rows at most (error 10738).
 	MaxRows: 1000,
 	// COLLATE takes a bare name: [Latin1_General_BIN] is a syntax error.

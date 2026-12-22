@@ -86,6 +86,7 @@ type renderer struct {
 	sql  *bytes.Buffer
 	args []any
 	err  error
+	now  time.Time
 
 	top          *qb.Select // the statement itself, when it is a SELECT
 	rows         *qb.Select // the SELECT of an INSERT, whose order is the statement's
@@ -568,9 +569,16 @@ func (r *renderer) node(e qb.Expr) {
 	case qb.Star:
 		r.write("*")
 	case qb.Now:
-		if r.s.Now != "" {
+		switch {
+		case r.s.Now != "":
 			r.write(r.s.Now)
-		} else {
+		case r.d.Name() == "sqlite" && r.s.TimeLayout != "":
+			if r.now.IsZero() {
+				r.now = time.Now().UTC()
+			}
+
+			r.bind(r.now)
+		default:
 			r.write("CURRENT_TIMESTAMP")
 		}
 	case qb.Default:

@@ -94,6 +94,7 @@ func shared(missing ...dialect.Feature) dialect.Syntax {
 		BacktickNames:       true,
 		HashComments:        true,
 		NoDollarQuotes:      true,
+		Now:                 "UTC_TIMESTAMP(6)",
 	}
 }
 

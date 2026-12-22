@@ -6,7 +6,7 @@ status: active
 tags: [SQLite, time, decimal, TimeLayout, DecimalDigits, RangeError, Past, Future]
 issues: [216, 460]
 related: [160, 196]
-changed_by: []
+changed_by: [267]
 code: [dialect/sqlite/sqlite.go, dialect/render.go, dialect/decimal.go]
 tests: [tests/conformance/value_handling/times_test.go, dialect/sqlite/sqlite_test.go]
 ---

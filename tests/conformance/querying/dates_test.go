@@ -59,3 +59,36 @@ func TestConformanceDates(t *testing.T) {
 		}
 	})
 }
+
+func TestDatePredicatesWithMySQLSessionClock(t *testing.T) {
+	testdb.ForOnly(t, []string{"mysql", "mariadb"}, func(t *testing.T, target testdb.Target) {
+		app := fixture.OpenAndSeed(t, target)
+		ctx := t.Context()
+		clock := time.Unix(1893456000, 125000000).UTC()
+		field := &fixture.Users.CreatedAt
+		_, err := app.Users.Where(ant.Gt(&fixture.Users.Age, 0)).
+			Update(ctx, ant.Set(field, clock.Add(-time.Microsecond)))
+		require.NoError(t, err)
+
+		require.NoError(t, app.Tx(ctx, func(tx *fixture.AppDB) error {
+			_, err := ant.Raw[int](
+				tx,
+				"SET time_zone = '-06:00', timestamp = 1893456000.125",
+			).Exec(ctx)
+			require.NoError(t, err)
+
+			defer func() {
+				_, err := ant.Raw[int](tx, "SET time_zone = DEFAULT, timestamp = DEFAULT").Exec(ctx)
+				require.NoError(t, err)
+			}()
+
+			past, err := tx.Users.Where(ant.Past(field)).Count(ctx)
+			require.NoError(t, err)
+			future, err := tx.Users.Where(ant.Future(field)).Count(ctx)
+			require.NoError(t, err)
+			require.EqualValues(t, []int64{3, 0}, []int64{past, future})
+
+			return nil
+		}))
+	})
+}
