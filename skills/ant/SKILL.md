@@ -284,6 +284,8 @@ on a plain one. Model money as `decimal.Decimal`. A comparison with a nil pointe
 matches nothing, as in SQL: only `Eq`, `Ne` and `In` turn nil into `IS NULL`.
 `Past` and `Future` compare to a UTC clock on MySQL, MariaDB and SQL Server.
 SQLite binds the host time when it renders each statement.
+`Past`, `Future`, and `Today` refuse `UnixTime` and `UnixMilli` columns: use
+`Lt` or `Gt` with a cutoff of the field's type, or `Gte` and `Lt` for a day range.
 `ant.Inc(&Posts.Votes, 1)` on a `Votes *int` counts a NULL from 0, and
 `SumOf` over no rows returns the zero value (nil for a pointer field).
 
