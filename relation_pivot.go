@@ -22,13 +22,15 @@ func filteredPivotModels(models []*meta.Model) (pivotModels, error) {
 	var pivots pivotModels
 
 	for _, model := range models {
-		if len(model.Filters) != 0 {
-			if pivots == nil {
-				pivots = make(pivotModels)
-			}
-
-			pivots[*model.Table] = nil
+		if len(model.Filters) == 0 {
+			continue
 		}
+
+		if pivots == nil {
+			pivots = make(pivotModels)
+		}
+
+		pivots[*model.Table] = nil
 	}
 
 	for _, model := range models {
