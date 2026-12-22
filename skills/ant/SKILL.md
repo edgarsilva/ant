@@ -370,6 +370,9 @@ countPtr, err := ant.Raw[int](db, `SELECT count(*) FROM users`).First(ctx)      
 
 ## Writes
 
+On MySQL and MariaDB, an `Upsert` that inserts a row with a NULL or defaulted
+conflict column reads it back by its supplied or auto-increment primary key.
+
 ```go
 alice := &User{Name: "Alice", Email: "alice@example.com"}
 err := db.Users.Insert(ctx, alice) // fills alice.ID, CreatedAt, UpdatedAt
