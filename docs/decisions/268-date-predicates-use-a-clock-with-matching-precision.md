@@ -1,5 +1,5 @@
 ---
-id: 267
+id: 268
 title: "Date predicates use a clock with matching precision"
 area: queries
 status: active
@@ -11,7 +11,7 @@ code: [dialect/render.go, dialect/mysql/mysql.go, dialect/sqlite/sqlite.go, dial
 tests: [dialect/sqlite/sqlite_test.go, tests/conformance/querying/dates_test.go]
 ---
 
-# 267. Date predicates use a clock with matching precision
+# 268. Date predicates use a clock with matching precision
 
 **In short:** `Past` and `Future` use a clock that can be compared with the stored timestamp without losing its time zone or precision.
 

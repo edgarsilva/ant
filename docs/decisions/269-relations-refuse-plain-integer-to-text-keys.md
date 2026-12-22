@@ -1,5 +1,5 @@
 ---
-id: 268
+id: 269
 title: "Relations refuse plain integer-to-text keys"
 area: relations
 status: active
@@ -11,7 +11,7 @@ code: [internal/meta/meta.go]
 tests: [tests/features/relations/configuration_test.go]
 ---
 
-# 268. Relations refuse plain integer-to-text keys
+# 269. Relations refuse plain integer-to-text keys
 
 **In short:** A relation that pairs a plain integer key with a plain text key returns `ErrBadSchema`.
 
