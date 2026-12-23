@@ -1,6 +1,7 @@
 package querying
 
 import (
+	"database/sql"
 	"testing"
 	"time"
 
@@ -90,5 +91,54 @@ func TestDatePredicatesWithMySQLSessionClock(t *testing.T) {
 
 			return nil
 		}))
+	})
+}
+
+func TestDatePredicatesRefuseUnixColumns(t *testing.T) {
+	type voucher struct {
+		ID        int64
+		ExpiresAt ant.UnixMilli
+		StartsAt  *ant.UnixTime
+		RenewsAt  sql.Null[ant.UnixMilli]
+	}
+
+	type voucherDB struct {
+		ant.Context
+		Vouchers ant.Table[voucher]
+	}
+
+	vouchers := ant.Fields[voucher]()
+
+	testdb.ForEach(t, func(t *testing.T, target testdb.Target) {
+		ctx := t.Context()
+		db, err := ant.Wrap[voucherDB](target.Dialect, target.DB)
+		require.NoError(t, err)
+		require.NoError(t, db.EnsureCreated(ctx))
+
+		now := time.Now().UTC()
+		cutoff := ant.UnixMilli{Time: now}
+		expired := &voucher{ExpiresAt: ant.UnixMilli{Time: now.Add(-time.Hour)}}
+		active := &voucher{ExpiresAt: ant.UnixMilli{Time: now.Add(time.Hour)}}
+		require.NoError(t, db.Vouchers.Insert(ctx, expired, active))
+
+		_, err = db.Vouchers.Where(ant.Past(&vouchers.ExpiresAt)).Delete(ctx)
+		require.ErrorIs(t, err, ant.ErrUnsupported)
+		require.ErrorContains(t, err, "ant.Lt")
+		_, err = db.Vouchers.Where(ant.Future(&vouchers.StartsAt)).Count(ctx)
+		require.ErrorIs(t, err, ant.ErrUnsupported)
+		_, err = db.Vouchers.Where(ant.Today(&vouchers.RenewsAt)).Count(ctx)
+		require.ErrorIs(t, err, ant.ErrUnsupported)
+		require.ErrorContains(t, err, "ant.Gte")
+
+		n, err := db.Vouchers.Count(ctx)
+		require.NoError(t, err)
+		require.EqualValues(t, 2, n)
+		n, err = db.Vouchers.Where(ant.Lt(&vouchers.ExpiresAt, cutoff)).Delete(ctx)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, n)
+
+		remaining, err := db.Vouchers.Single(ctx)
+		require.NoError(t, err)
+		require.Equal(t, active.ID, remaining.ID)
 	})
 }
