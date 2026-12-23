@@ -190,6 +190,31 @@ func TestConformanceUpsertReadsBackUnsetConflictColumns(t *testing.T) {
 				require.ErrorIs(t, err, ant.ErrNotFound)
 			})
 
+			t.Run("defaulted conflict column updates the row that has it", func(t *testing.T) {
+				conflict := ant.OnConflict(&members.Alias).DoUpdate(ant.F(&members.Name))
+
+				first := &member{Slug: "starter", Name: "first"}
+				wrote, err := db.Members.Upsert(ctx, first, conflict)
+				require.NoError(t, err)
+				require.True(t, wrote)
+
+				second := &member{Slug: "unused starter", Name: "second"}
+				wrote, err = db.Members.Upsert(ctx, second, conflict)
+				require.NoError(t, err)
+				require.True(t, wrote)
+				require.Equal(t, first.ID, second.ID)
+
+				// Writing the values the row holds is still a write.
+				wrote, err = db.Members.Upsert(ctx, &member{Slug: "again", Name: "second"}, conflict)
+				require.NoError(t, err)
+				require.True(t, wrote)
+
+				stored, err := db.Members.Find(ctx, first.ID)
+				require.NoError(t, err)
+				require.Equal(t, "second", stored.Name)
+				require.Equal(t, "starter", stored.Alias)
+			})
+
 			if dialect.SyntaxOf(target.Dialect).DuplicateKey {
 				t.Run("non-nil valuer binding NULL", func(t *testing.T) {
 					calls := 0

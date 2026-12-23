@@ -766,6 +766,20 @@ func upsertConflictMatch(
 
 		i := slices.Index(stmt.Columns, name)
 
+		if duplicate && i < 0 && !column.Generated {
+			// The insert left the column to its default, so the row it met, if
+			// any, holds the default and not the field's zero.
+			needsKey = true
+
+			match = append(match, qb.Compare{
+				Left:  qb.Column{Name: name},
+				Op:    qb.OpEq,
+				Right: qb.Func{Name: "DEFAULT", Args: []qb.Expr{qb.Column{Name: name}}},
+			})
+
+			continue
+		}
+
 		var arg qb.Param
 
 		switch {
