@@ -1,5 +1,5 @@
 ---
-id: 270
+id: 272
 title: "Relation reads filter the join model"
 area: relations
 status: active
@@ -11,7 +11,7 @@ code: [model_config.go, model_schema.go, query_builder.go, query_cond.go, relati
 tests: [tests/conformance/relations/many_to_many_model_test.go]
 ---
 
-# 270. Relation reads filter the join model
+# 272. Relation reads filter the join model
 
 **In short:** A link counts only if it passes the join model's global filters, including soft delete.
 

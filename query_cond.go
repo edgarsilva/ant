@@ -488,22 +488,56 @@ func eachField[V comparable](v V, fields []*V) []Cond {
 
 // Past matches rows where a time column is before the current time.
 // SQLite uses the host clock when the query is rendered.
-// The field is a time of any Go type, such as a time.Time, a *time.Time, an
+// The field maps to a SQL date or time, such as a time.Time, a *time.Time, an
 // sql.Null[time.Time] or ant.DeletedAt, and a NULL one matches nothing, here
 // and in Future and Today.
-func Past[V any](field *V) Cond { return Col(field).LtExpr(Expr[V]{node: qb.Now{}}) }
+// For UnixTime or UnixMilli columns, use Lt with a cutoff of the field's type.
+func Past[V any](field *V) Cond {
+	return dateColumn(field, "Past", "ant.Lt").LtExpr(Expr[V]{node: qb.Now{}})
+}
 
 // Future matches rows where a time column is after the current time.
 // SQLite uses the host clock when the query is rendered.
-func Future[V any](field *V) Cond { return Col(field).GtExpr(Expr[V]{node: qb.Now{}}) }
+// For UnixTime or UnixMilli columns, use Gt with a cutoff of the field's type.
+func Future[V any](field *V) Cond {
+	return dateColumn(field, "Future", "ant.Gt").GtExpr(Expr[V]{node: qb.Now{}})
+}
 
 // Today matches rows where a time column falls on the database's current date.
-// It returns ErrUnsupported on SQLite and SQL Server.
+// It returns ErrUnsupported on SQLite and SQL Server, and for UnixTime or
+// UnixMilli columns on any database.
 func Today[V any](field *V) Cond {
-	c := SQLCond("CAST(? AS date) = CURRENT_DATE", Col(field))
+	c := SQLCond("CAST(? AS date) = CURRENT_DATE", dateColumn(field, "Today", "ant.Gte and ant.Lt"))
 	c.node = needing(c.node, dialect.DateCast)
 
 	return c
+}
+
+func dateColumn[V any](field *V, helper, comparison string) Expr[V] {
+	column := Col(field)
+	if column.err == nil && unixColumnType(reflect.TypeFor[V]()) {
+		column.err = fmt.Errorf(
+			"%w: %s requires a date or time column, not %s; use %s with a cutoff of the field's type",
+			ErrUnsupported,
+			helper,
+			reflect.TypeFor[V](),
+			comparison,
+		)
+	}
+
+	return column
+}
+
+func unixColumnType(t reflect.Type) bool {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+
+	if t.PkgPath() == "database/sql" && strings.HasPrefix(t.Name(), "Null[") {
+		return unixColumnType(t.Field(0).Type)
+	}
+
+	return t == reflect.TypeFor[UnixTime]() || t == reflect.TypeFor[UnixMilli]()
 }
 
 // SQLCond returns a condition from raw SQL. Each ? takes the next argument, and
