@@ -205,7 +205,11 @@ func TestConformanceUpsertReadsBackUnsetConflictColumns(t *testing.T) {
 				require.Equal(t, first.ID, second.ID)
 
 				// Writing the values the row holds is still a write.
-				wrote, err = db.Members.Upsert(ctx, &member{Slug: "again", Name: "second"}, conflict)
+				wrote, err = db.Members.Upsert(
+					ctx,
+					&member{Slug: "again", Name: "second"},
+					conflict,
+				)
 				require.NoError(t, err)
 				require.True(t, wrote)
 
