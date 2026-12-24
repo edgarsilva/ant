@@ -2,10 +2,10 @@ package change_tracking
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 
 	"github.com/skudra-go/ant"
@@ -149,12 +149,15 @@ func TestConflictNamesTheRowThatIsGone(t *testing.T) {
 		})
 
 		t.Run("with a rollback that fails", func(t *testing.T) {
-			refused := errors.New("refused")
+			// The code is the one of a trigger's refusal, which also calls for a second
+			// run when the undo went well.
+			refused := &pgconn.PgError{Code: "27000", Message: "refused"}
+			seen := &refuseRollback{err: refused}
 			other, err := ant.Open[hatchDB](
 				ctx,
 				target.Dialect,
 				target.DSN,
-				ant.WithInterceptor(refuseRollback{refused}),
+				ant.WithInterceptor(seen),
 			)
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = other.Close() })
@@ -180,7 +183,10 @@ func TestConflictNamesTheRowThatIsGone(t *testing.T) {
 
 				if dialect.SyntaxOf(target.Dialect).UpdateFrom {
 					require.Nil(t, conflict.Key)
+					require.Equal(t, 1, seen.updates)
 				}
+
+				seen.updates = 0
 			}
 
 			check(s.SaveChanges(ctx))
@@ -198,15 +204,21 @@ func TestConflictNamesTheRowThatIsGone(t *testing.T) {
 	})
 }
 
-// refuseRollback fails every ROLLBACK with its error.
-type refuseRollback struct{ err error }
+// refuseRollback fails every ROLLBACK with its error, and counts the UPDATEs.
+type refuseRollback struct {
+	err     error
+	updates int
+}
 
-func (r refuseRollback) Before(ctx context.Context, s *ant.Statement) (context.Context, error) {
-	if strings.HasPrefix(s.SQL, "ROLLBACK") {
+func (r *refuseRollback) Before(ctx context.Context, s *ant.Statement) (context.Context, error) {
+	switch {
+	case strings.HasPrefix(s.SQL, "ROLLBACK"):
 		return ctx, r.err
+	case strings.HasPrefix(s.SQL, "UPDATE"):
+		r.updates++
 	}
 
 	return ctx, nil
 }
 
-func (refuseRollback) After(context.Context, *ant.Statement, ant.Outcome) {}
+func (*refuseRollback) After(context.Context, *ant.Statement, ant.Outcome) {}
