@@ -94,6 +94,49 @@ func TestDatePredicatesWithMySQLSessionClock(t *testing.T) {
 	})
 }
 
+// Today is the UTC date, on the clock ant stores times in, whatever the time zone
+// of the session: at midnight UTC it is still the day before in Chicago (#637).
+func TestTodayWithMySQLSessionClock(t *testing.T) {
+	testdb.ForOnly(t, []string{"mysql", "mariadb"}, func(t *testing.T, target testdb.Target) {
+		app := fixture.OpenAndSeed(t, target)
+		ctx := t.Context()
+		midnight := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+		field := &fixture.Users.CreatedAt
+
+		for _, day := range []struct {
+			at    time.Time
+			today int64
+		}{
+			{midnight.Add(-time.Microsecond), 0},
+			{midnight, 3},
+			{midnight.Add(24*time.Hour - time.Microsecond), 3},
+			{midnight.Add(24 * time.Hour), 0},
+		} {
+			_, err := app.Users.Where(ant.Gt(&fixture.Users.Age, 0)).Update(ctx, ant.Set(field, day.at))
+			require.NoError(t, err)
+
+			require.NoError(t, app.Tx(ctx, func(tx *fixture.AppDB) error {
+				_, err := ant.Raw[int](
+					tx,
+					"SET time_zone = '-06:00', timestamp = 1893456000.125",
+				).Exec(ctx)
+				require.NoError(t, err)
+
+				defer func() {
+					_, err := ant.Raw[int](tx, "SET time_zone = DEFAULT, timestamp = DEFAULT").Exec(ctx)
+					require.NoError(t, err)
+				}()
+
+				today, err := tx.Users.Where(ant.Today(field)).Count(ctx)
+				require.NoError(t, err)
+				require.Equal(t, day.today, today, day.at)
+
+				return nil
+			}))
+		}
+	})
+}
+
 func TestDatePredicatesRefuseUnixColumns(t *testing.T) {
 	type voucher struct {
 		ID        int64
