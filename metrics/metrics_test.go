@@ -143,8 +143,6 @@ func TestTableLabelEscaping(t *testing.T) {
 	}
 }
 
-// WithPool writes the connection pool's gauges and counters next to the
-// statements, with the values sql.DB.Stats gives.
 // stalled is a client that takes nothing until it is let go.
 type stalled struct {
 	reached chan struct{}
@@ -196,6 +194,8 @@ func TestSlowClientHoldsUpNothing(t *testing.T) {
 	<-written
 }
 
+// WithPool writes the connection pool's gauges and counters next to the
+// statements, with the values sql.DB.Stats gives.
 func TestWithPool(t *testing.T) {
 	pool, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
