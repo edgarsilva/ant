@@ -546,11 +546,16 @@ func Future[V any](field *V) Cond {
 	return dateColumn(field, "Future", "ant.Gt").GtExpr(Expr[V]{node: qb.Now{}})
 }
 
-// Today matches rows where a time column falls on the database's current date.
+// Today matches rows where a time column falls on the current date: in UTC on
+// MySQL and MariaDB, and in the session's time zone on PostgreSQL.
 // It returns ErrUnsupported on SQLite and SQL Server, and for UnixTime or
 // UnixMilli columns on any database.
 func Today[V any](field *V) Cond {
-	c := SQLCond("CAST(? AS date) = CURRENT_DATE", dateColumn(field, "Today", "ant.Gte and ant.Lt"))
+	c := SQLCond(
+		"CAST(? AS date) = ?",
+		dateColumn(field, "Today", "ant.Gte and ant.Lt"),
+		Expr[time.Time]{node: qb.CurrentDate{}},
+	)
 	c.node = needing(c.node, dialect.DateCast)
 
 	return c

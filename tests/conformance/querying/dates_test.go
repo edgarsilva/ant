@@ -112,7 +112,8 @@ func TestTodayWithMySQLSessionClock(t *testing.T) {
 			{midnight.Add(24*time.Hour - time.Microsecond), 3},
 			{midnight.Add(24 * time.Hour), 0},
 		} {
-			_, err := app.Users.Where(ant.Gt(&fixture.Users.Age, 0)).Update(ctx, ant.Set(field, day.at))
+			_, err := app.Users.Where(ant.Gt(&fixture.Users.Age, 0)).
+				Update(ctx, ant.Set(field, day.at))
 			require.NoError(t, err)
 
 			require.NoError(t, app.Tx(ctx, func(tx *fixture.AppDB) error {
@@ -123,7 +124,10 @@ func TestTodayWithMySQLSessionClock(t *testing.T) {
 				require.NoError(t, err)
 
 				defer func() {
-					_, err := ant.Raw[int](tx, "SET time_zone = DEFAULT, timestamp = DEFAULT").Exec(ctx)
+					_, err := ant.Raw[int](
+						tx,
+						"SET time_zone = DEFAULT, timestamp = DEFAULT",
+					).Exec(ctx)
 					require.NoError(t, err)
 				}()
 
