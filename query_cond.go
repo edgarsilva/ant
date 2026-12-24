@@ -548,6 +548,9 @@ func Future[V any](field *V) Cond {
 
 // Today matches rows where a time column falls on the current date: in UTC on
 // MySQL and MariaDB, and in the session's time zone on PostgreSQL.
+// On MySQL and MariaDB the column must hold UTC, as the times ant writes do. A
+// time the server makes, such as DEFAULT CURRENT_TIMESTAMP, is UTC only when the
+// session's time_zone is, which the driver's loc does not set.
 // It returns ErrUnsupported on SQLite and SQL Server, and for UnixTime or
 // UnixMilli columns on any database.
 func Today[V any](field *V) Cond {

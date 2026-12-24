@@ -141,6 +141,86 @@ func TestTodayWithMySQLSessionClock(t *testing.T) {
 	})
 }
 
+type todayVisit struct {
+	ID           int64
+	WrittenDate  time.Time
+	WrittenStamp time.Time
+	MadeDate     time.Time `ant:"default=CURRENT_TIMESTAMP"`
+	MadeStamp    time.Time `ant:"default=CURRENT_TIMESTAMP"`
+}
+
+var todayVisits = ant.Fields[todayVisit]()
+
+func (todayVisit) Configure(b *ant.ModelBuilder[todayVisit]) {
+	b.Column(&todayVisits.WrittenStamp).Type("timestamp(6)")
+	b.Column(&todayVisits.MadeStamp).Type("timestamp(6)")
+}
+
+type todayVisitDB struct {
+	ant.Context
+	Visits ant.Table[todayVisit]
+}
+
+// Today reads the column as UTC. A time the server makes itself is on the
+// session's clock, so it is of today only when the session is in UTC, whether the
+// column is a DATETIME or a TIMESTAMP. A time ant writes is of today in both: a
+// TIMESTAMP gives it back unchanged to a session in the zone that wrote it (#637).
+func TestTodayOfTimesTheServerMakes(t *testing.T) {
+	testdb.ForOnly(t, []string{"mysql", "mariadb"}, func(t *testing.T, target testdb.Target) {
+		ctx := t.Context()
+		db, err := ant.Wrap[todayVisitDB](target.Dialect, target.DB)
+		require.NoError(t, err)
+		require.NoError(t, db.EnsureCreated(ctx))
+
+		now := time.Date(2030, 1, 1, 0, 10, 0, 0, time.UTC)
+
+		for _, session := range []struct {
+			zone string
+			made int64
+		}{
+			{"+00:00", 1},
+			{"-06:00", 0},
+		} {
+			require.NoError(t, db.Tx(ctx, func(tx *todayVisitDB) error {
+				_, err := ant.Raw[int](
+					tx,
+					"SET time_zone = '"+session.zone+"', timestamp = 1893456600",
+				).Exec(ctx)
+				require.NoError(t, err)
+
+				defer func() {
+					_, err := ant.Raw[int](
+						tx,
+						"SET time_zone = DEFAULT, timestamp = DEFAULT",
+					).Exec(ctx)
+					require.NoError(t, err)
+				}()
+
+				row := &todayVisit{WrittenDate: now, WrittenStamp: now}
+				require.NoError(t, tx.Visits.Insert(ctx, row))
+
+				for _, column := range []struct {
+					name  string
+					field *time.Time
+					today int64
+				}{
+					{"written DATETIME", &todayVisits.WrittenDate, 1},
+					{"written TIMESTAMP", &todayVisits.WrittenStamp, 1},
+					{"made DATETIME", &todayVisits.MadeDate, session.made},
+					{"made TIMESTAMP", &todayVisits.MadeStamp, session.made},
+				} {
+					today, err := tx.Visits.Where(ant.Eq(&todayVisits.ID, row.ID), ant.Today(column.field)).
+						Count(ctx)
+					require.NoError(t, err)
+					require.Equal(t, column.today, today, "%s in %s", column.name, session.zone)
+				}
+
+				return nil
+			}))
+		}
+	})
+}
+
 func TestDatePredicatesRefuseUnixColumns(t *testing.T) {
 	type voucher struct {
 		ID        int64
