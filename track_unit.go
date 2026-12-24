@@ -2509,7 +2509,9 @@ func (u *unit) updateBatch(ctx context.Context, order []*node) (batch []*node, p
 	first.changed = changed
 	batch, passed = []*node{first}, 1
 
-	if uniqueAmong(first.model, changed) {
+	// The save stamps UpdatedAt as well.
+	if uniqueAmong(first.model, changed) ||
+		first.model.Updated != nil && uniqueAmong(first.model, []*meta.Field{first.model.Updated}) {
 		return batch, passed
 	}
 
@@ -2635,21 +2637,23 @@ func (u *unit) updateMany(ctx context.Context, to exec.Executor, batch []*node) 
 		u.stampUpdate(n)
 	}
 
-	stmt := sharedUpdate(
-		model,
-		batch[0].changed,
-		len(batch),
-		func(i int, f *meta.Field, key bool) reflect.Value {
-			if key {
-				return batch[i].entry.OriginalValue(f)
-			}
+	affected, err := runShared(ctx, u.s, to, batch, func(rows []*node) *qb.Update {
+		stmt := sharedUpdate(
+			model,
+			rows[0].changed,
+			len(rows),
+			func(i int, f *meta.Field, key bool) reflect.Value {
+				if key {
+					return rows[i].entry.OriginalValue(f)
+				}
 
-			return f.Value(batch[i].entity)
-		},
-	)
-	stmt.Where = append(stmt.Where, writeFilters(model)...)
+				return f.Value(rows[i].entity)
+			},
+		)
+		stmt.Where = append(stmt.Where, writeFilters(model)...)
 
-	affected, err := u.s.runOn(ctx, to, stmt)
+		return stmt
+	})
 	if err != nil {
 		return err
 	}
@@ -2661,8 +2665,48 @@ func (u *unit) updateMany(ctx context.Context, to exec.Executor, batch []*node) 
 	return nil
 }
 
-// sharedLimit returns how many rows of model may share an UPDATE of fields, which is
-// one where the database has no such statement.
+// runShared runs the shared UPDATE that build makes of rows, and returns how many
+// rows it wrote. sharedLimit cannot tell what the model's filters bind, so if the
+// statement has more parameters than the database takes, runShared splits it (#698).
+func runShared[R any](
+	ctx context.Context,
+	s *state,
+	to exec.Executor,
+	rows []R,
+	build func(rows []R) *qb.Update,
+) (int64, error) {
+	stmt := build(rows)
+
+	text, args, err := s.render(ctx, stmt)
+	if err != nil {
+		return 0, err
+	}
+
+	over := len(args) - dialect.SyntaxOf(s.dialect).ParameterLimit()
+	if over <= 0 || len(rows) == 1 {
+		return s.execOn(ctx, to, stmt, text, args)
+	}
+
+	// Leaving out as many rows as bind what is over makes room.
+	bound := len(stmt.From.Values.Columns)
+	size := max(1, len(rows)-(over+bound-1)/bound)
+
+	var total int64
+
+	for part := range slices.Chunk(rows, size) {
+		n, err := runShared(ctx, s, to, part, build)
+		if err != nil {
+			return 0, err
+		}
+
+		total += n
+	}
+
+	return total, nil
+}
+
+// sharedLimit returns how many rows of model may share an UPDATE of fields by what
+// the rows bind, which is one where the database has no such statement.
 func sharedLimit(d dialect.Dialect, model *meta.Model, fields []*meta.Field) int {
 	syntax := dialect.SyntaxOf(d)
 	if !syntax.UpdateFrom {
@@ -2682,7 +2726,10 @@ func sharedUpdate(
 	rows int,
 	value func(i int, f *meta.Field, key bool) reflect.Value,
 ) *qb.Update {
-	const alias = "ant_rows"
+	alias := "ant_rows"
+	if strings.EqualFold(model.Table.Name, alias) {
+		alias = "ant_new_rows" // PostgreSQL refuses the table's own name (#700)
+	}
 
 	fields := slices.Concat(model.Keys, set)
 	values := &qb.Values{

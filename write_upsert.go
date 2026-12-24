@@ -1779,32 +1779,43 @@ func (t *Table[T]) UpdateMany(
 			batch := rest[:distinctRows(field, rest, together)]
 			rest = rest[len(batch):]
 
-			var stmt *qb.Update
-
 			if len(batch) > 1 {
 				shared = true
 
-				stmt = sharedUpdate(
-					model,
-					named,
-					len(batch),
-					func(i int, f *meta.Field, _ bool) reflect.Value {
-						return f.Value(unsafe.Pointer(batch[i]))
-					},
-				)
-			} else {
-				entity := unsafe.Pointer(batch[0])
-				stmt = &qb.Update{
-					Table: model.Table,
-					Where: keyEquals(model, field, field.Value(entity).Interface()),
+				n, err := runShared(ctx, t.state, to, batch, func(rows []*T) *qb.Update {
+					stmt := sharedUpdate(
+						model,
+						named,
+						len(rows),
+						func(i int, f *meta.Field, _ bool) reflect.Value {
+							return f.Value(unsafe.Pointer(rows[i]))
+						},
+					)
+					stmt.Set = append(stmt.Set, kept...)
+					stmt.Where = append(stmt.Where, filters...)
+
+					return stmt
+				})
+				if err != nil {
+					return err
 				}
 
-				for _, f := range named {
-					stmt.Set = append(stmt.Set, qb.Assignment{
-						Column: f.Column,
-						Value:  fieldParam(f, f.Value(entity).Interface()),
-					})
-				}
+				total += n
+
+				continue
+			}
+
+			entity := unsafe.Pointer(batch[0])
+			stmt := &qb.Update{
+				Table: model.Table,
+				Where: keyEquals(model, field, field.Value(entity).Interface()),
+			}
+
+			for _, f := range named {
+				stmt.Set = append(stmt.Set, qb.Assignment{
+					Column: f.Column,
+					Value:  fieldParam(f, f.Value(entity).Interface()),
+				})
 			}
 
 			stmt.Set = append(stmt.Set, kept...)
