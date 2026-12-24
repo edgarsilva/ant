@@ -1797,7 +1797,13 @@ func (u *unit) compareChildren(
 		Columns: columns,
 		From:    qb.Source{Table: model.Table},
 		Where: append(
-			[]qb.Cond{qb.In{Left: model.ColumnOf(key), Values: boundKeys(keys), Array: true}},
+			[]qb.Cond{
+				qb.In{
+					Left:   model.ColumnOf(key),
+					Values: boundKeys(keys, key.Sensitive),
+					Array:  true,
+				},
+			},
 			writeFilters(model)...,
 		),
 	})
@@ -1961,7 +1967,7 @@ func (u *unit) touch(ctx context.Context, to exec.Executor) error {
 						qb.Compare{
 							Left:  link.Target.Col(link.Foreign),
 							Op:    qb.OpEq,
-							Right: qb.Param{Value: key},
+							Right: hidden(key, link.Sensitive()),
 						},
 					},
 					writeFilters(link.Target)...,
@@ -2510,9 +2516,9 @@ func (n *node) keyMatch() (rowMatch, error) {
 
 	for i, f := range keys {
 		if loaded {
-			m.values[i] = asDay(f, n.entry.OriginalValue(f).Interface())
+			m.values[i] = keyValue(f, n.entry.OriginalValue(f).Interface())
 		} else {
-			m.values[i] = asDay(f, f.Value(n.entity).Interface())
+			m.values[i] = keyValue(f, f.Value(n.entity).Interface())
 		}
 	}
 
@@ -3061,9 +3067,11 @@ func (u *unit) check(n *node, m *rowMatch) {
 
 		if isNull(value) {
 			value = nil
+		} else {
+			value = keyValue(f, value)
 		}
 
-		m.values = append(m.values, asDay(f, value))
+		m.values = append(m.values, value)
 	}
 }
 
