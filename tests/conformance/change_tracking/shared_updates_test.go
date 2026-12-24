@@ -2,6 +2,7 @@ package change_tracking
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"strings"
 	"testing"
@@ -38,12 +39,19 @@ func (Parcel) Configure(b *ant.ModelBuilder[Parcel]) {
 	})
 }
 
-// updateCount counts the UPDATE statements a context runs.
-type updateCount struct{ n int }
+// updateCount counts the UPDATE statements a context runs, and refuses the one with
+// the number refuse.
+type updateCount struct{ n, refuse int }
+
+var errRefused = errors.New("refused")
 
 func (c *updateCount) Before(ctx context.Context, s *ant.Statement) (context.Context, error) {
 	if strings.HasPrefix(s.SQL, "UPDATE") {
 		c.n++
+
+		if c.n == c.refuse {
+			return ctx, errRefused
+		}
 	}
 
 	return ctx, nil
@@ -98,7 +106,7 @@ func TestSharedUpdateLeavesRoomForFilters(t *testing.T) {
 	// Each of the 200 rows binds its key and its name. SQLite takes 32,766 values,
 	// and PostgreSQL gets a list that would pass its limit as one array.
 	cases := map[string][]struct{ depots, updates int }{
-		"sqlite":   {{1, 1}, {32500, 2}, {32763, 200}},
+		"sqlite":   {{1, 1}, {32500, 2}, {32752, 29}},
 		"postgres": {{1, 1}, {65000, 1}, {65535, 1}, {70000, 1}},
 	}
 
@@ -157,6 +165,106 @@ func TestSharedUpdateLeavesRoomForFilters(t *testing.T) {
 			}
 		},
 	)
+}
+
+// A shared UPDATE that is split is still one write: if its second part fails, the
+// first does not stay, and a save can be tried again (#698).
+func TestSplitUpdateIsWrittenWholeOrNotAtAll(t *testing.T) {
+	testdb.ForOnly(t, []string{"sqlite"}, func(t *testing.T, target testdb.Target) {
+		seen := &updateCount{}
+		db := openShared(t, target, ant.WithInterceptor(seen))
+		ctx := context.WithValue(t.Context(), depotsKey{}, 32499)
+
+		parcels := make([]*Parcel, 200)
+		for i := range parcels {
+			parcels[i] = &Parcel{Name: "new"}
+		}
+
+		require.NoError(t, db.Parcels.Insert(t.Context(), parcels...))
+
+		named := func(t *testing.T, on *sharedDB, name string) {
+			t.Helper()
+
+			n, err := on.Parcels.Where(ant.Eq(&Parcels.Name, name)).Count(t.Context())
+			require.NoError(t, err)
+			require.EqualValues(t, 200, n)
+		}
+
+		// fails runs write with its second UPDATE refused, then with none.
+		fails := func(t *testing.T, on *sharedDB, before, after string, write func() error) {
+			t.Helper()
+
+			seen.n, seen.refuse = 0, 2
+
+			require.ErrorIs(t, write(), errRefused)
+			require.Equal(t, 2, seen.n)
+			named(t, on, before)
+
+			seen.n, seen.refuse = 0, 0
+
+			require.NoError(t, write())
+			require.Equal(t, 2, seen.n)
+			named(t, on, after)
+		}
+
+		edited := func(t *testing.T, name string) *sharedDB {
+			t.Helper()
+
+			s := ant.Session(db)
+			loaded, err := s.Parcels.All(t.Context())
+			require.NoError(t, err)
+
+			for _, p := range loaded {
+				p.Name = name
+			}
+
+			return s
+		}
+
+		updateMany := func(on *sharedDB, name string) func() error {
+			return func() error {
+				for _, p := range parcels {
+					p.Name = name
+				}
+
+				_, err := on.Parcels.UpdateMany(ctx, parcels, ant.F(&Parcels.Name))
+
+				return err
+			}
+		}
+
+		t.Run("SaveChanges", func(t *testing.T) {
+			s := edited(t, "saved")
+
+			fails(t, db, "new", "saved", func() error { return s.SaveChanges(ctx) })
+		})
+
+		t.Run("SaveChanges in a transaction", func(t *testing.T) {
+			s := edited(t, "saved in tx")
+
+			require.NoError(t, s.Tx(t.Context(), func(tx *sharedDB) error {
+				fails(t, tx, "saved", "saved in tx", func() error { return tx.SaveChanges(ctx) })
+
+				return nil
+			}))
+
+			named(t, db, "saved in tx")
+		})
+
+		t.Run("UpdateMany", func(t *testing.T) {
+			fails(t, db, "saved in tx", "updated", updateMany(db, "updated"))
+		})
+
+		t.Run("UpdateMany in a transaction", func(t *testing.T) {
+			require.NoError(t, db.Tx(t.Context(), func(tx *sharedDB) error {
+				fails(t, tx, "updated", "updated in tx", updateMany(tx, "updated in tx"))
+
+				return nil
+			}))
+
+			named(t, db, "updated in tx")
+		})
+	})
 }
 
 // A row may take the update time that the row saved before it gives up (#699).
