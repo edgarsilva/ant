@@ -558,9 +558,12 @@ func (s *state) restorePairs(
 
 		for _, k := range model.Keys {
 			where = append(where, qb.Compare{
-				Left:  model.ColumnOf(k),
-				Op:    qb.OpEq,
-				Right: hidden(k.Bound(k.Value(row).Interface()), k.Sensitive || p.Hides(k.Column)),
+				Left: model.ColumnOf(k),
+				Op:   qb.OpEq,
+				Right: hidden(
+					asDay(k, k.Bound(k.Value(row).Interface())),
+					k.Sensitive || p.Hides(k.Column),
+				),
 			})
 		}
 

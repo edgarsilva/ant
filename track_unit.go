@@ -115,7 +115,24 @@ func (n *node) takesSecret(f *meta.Field) bool {
 // param binds n's value of f, hidden from logs if f is Sensitive or takes a
 // Sensitive key.
 func (n *node) param(f *meta.Field) qb.Param {
-	return hidden(f.Bound(f.Value(n.entity).Interface()), f.Sensitive || n.takesSecret(f))
+	return qb.Param{Value: n.bound(f, f.Bound(f.Value(n.entity).Interface()))}
+}
+
+// bound returns v, a value of f in n's row, as it is bound: marked as a day if f is a
+// date, and hidden from logs if f is Sensitive or takes a Sensitive key.
+func (n *node) bound(f *meta.Field, v any) any {
+	return hidden(asDay(f, v), f.Sensitive || n.takesSecret(f)).Value
+}
+
+// conflict is the ConcurrencyError of n's row, which prints no key that holds a
+// Sensitive one.
+func (n *node) conflict() *ConcurrencyError {
+	key, _ := n.model.KeyOf(n.entity)
+
+	err := concurrencyError(n.model, key)
+	err.redacted = err.redacted || slices.ContainsFunc(n.model.Keys, n.takesSecret)
+
+	return err
 }
 
 // scoped returns the relation's Eq values assigned to n.
@@ -2308,10 +2325,17 @@ func (u *unit) createThenRead(
 		return nil
 	}
 
+	byKey := make([]qb.Cond, len(n.model.Keys))
+
+	for i, f := range n.model.Keys {
+		value := n.bound(f, f.Value(n.entity).Interface())
+		byKey[i] = qb.CompareValue(n.model.ColumnOf(f), qb.OpEq, value)
+	}
+
 	read := &qb.Select{
 		Columns: rest,
 		From:    qb.Source{Table: n.model.Table},
-		Where:   keyConditions(n.model, n.entity),
+		Where:   byKey,
 	}
 
 	text, args, err = u.s.dialect.Render(read)
@@ -2536,9 +2560,9 @@ func (n *node) keyMatch() (rowMatch, error) {
 
 	for i, f := range keys {
 		if loaded {
-			m.values[i] = keyValue(f, n.entry.OriginalValue(f).Interface())
+			m.values[i] = n.bound(f, n.entry.OriginalValue(f).Interface())
 		} else {
-			m.values[i] = keyValue(f, f.Value(n.entity).Interface())
+			m.values[i] = n.bound(f, f.Value(n.entity).Interface())
 		}
 	}
 
@@ -3003,9 +3027,7 @@ func (u *unit) readBack(
 			return err
 		}
 
-		key, _ := n.model.KeyOf(n.entity)
-
-		return concurrencyError(n.model, key)
+		return n.conflict()
 	}
 
 	dest := make([]any, len(back))
@@ -3088,7 +3110,7 @@ func (u *unit) check(n *node, m *rowMatch) {
 		if isNull(value) {
 			value = nil
 		} else {
-			value = keyValue(f, value)
+			value = n.bound(f, value)
 		}
 
 		m.values = append(m.values, value)
@@ -3214,9 +3236,7 @@ func (u *unit) writeRow(ctx context.Context, to exec.Executor, n *node, w *rowWr
 			}
 		}
 
-		key, _ := n.model.KeyOf(n.entity)
-
-		return concurrencyError(n.model, key)
+		return n.conflict()
 	}
 
 	return nil
