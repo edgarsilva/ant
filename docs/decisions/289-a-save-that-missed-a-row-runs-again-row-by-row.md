@@ -1,5 +1,5 @@
 ---
-id: 284
+id: 289
 title: "A save that missed a row runs again row by row"
 area: tracking
 status: active
@@ -11,7 +11,7 @@ code: [track_unit.go, table.go]
 tests: [tests/conformance/change_tracking/shared_update_conflict_test.go]
 ---
 
-# 284. A save that missed a row runs again row by row
+# 289. A save that missed a row runs again row by row
 
 **In short:** when a shared `UPDATE` writes fewer rows than it was given, the save is undone and run once more with each row in a statement of its own, so the `ConcurrencyError` names the row that is gone.
 
