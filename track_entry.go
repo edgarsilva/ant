@@ -35,6 +35,7 @@ const (
 // MarkModified, and Remove, return ErrNoTracking on a context with tracking off.
 
 // Add schedules a new entity for insertion by the next SaveChanges.
+// A new child in a tracked parent's writable slice is saved through that slice.
 func Add[T any](ctx context.Context, h Handle, entity *T) error {
 	return mark(ctx, h, entity, track.Added)
 }
@@ -79,15 +80,30 @@ func mark[T any](ctx context.Context, h Handle, entity *T, state track.State) er
 
 	defer release()
 
-	if state == track.Deleted {
-		if e := s.tracker.At(model, unsafe.Pointer(entity)); e != nil && e.State == track.Added {
-			s.tracker.Remove(model, unsafe.Pointer(entity))
+	p := unsafe.Pointer(entity)
 
+	if state != track.Deleted {
+		if changes := s.tracker.AdoptAdded(model, p, isNew); len(changes) > 0 {
+			s.record(ctx, changes...)
+		}
+
+		if state == track.Added && isNew(model, p) && s.tracker.AddInSlice(model, p) {
+			return nil
+		}
+	} else {
+		e := s.tracker.At(model, p)
+		if e != nil && e.State == track.Added {
+			s.tracker.Remove(model, p)
+
+			return nil
+		}
+
+		if e == nil && s.tracker.CancelSliceAdd(model, p) {
 			return nil
 		}
 	}
 
-	s.tracker.Track(model, unsafe.Pointer(entity), state)
+	s.tracker.Track(model, p, state)
 
 	return nil
 }

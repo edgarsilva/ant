@@ -3554,6 +3554,13 @@ func (c *Context) SaveChanges(ctx context.Context) error {
 		}
 
 		err := u.run(ctx)
+		if err == nil {
+			if change, ok := s.tracker.SavedSlices(); ok {
+				s.record(ctx, change)
+			}
+
+			return nil
+		}
 
 		// This run was undone as any failed save is. The next one is not a retry of
 		// it but the same save in other statements, so it counts as no attempt.
@@ -3564,7 +3571,7 @@ func (c *Context) SaveChanges(ctx context.Context) error {
 			continue
 		}
 
-		if err == nil || attempt >= attempts || !IsRetryable(err) {
+		if attempt >= attempts || !IsRetryable(err) {
 			return err
 		}
 

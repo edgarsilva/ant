@@ -520,7 +520,12 @@ err = session.SaveChanges(ctx)
   delete, for the next `SaveChanges`.
 - **On a loaded relation, the slice is the truth.** Removing a post from
   `user.Posts` and calling `SaveChanges` deletes that post (or clears its foreign key
-  if the key is nullable). Appending inserts. A relation that was never loaded (`nil`)
+  if the key is nullable). Appending inserts. Skip `ant.Add` for a new child in
+  a tracked parent's writable slice: the slice owns the insert even if you call
+  `Add`, so keep the child there until `SaveChanges`. For a new graph, call
+  `Add` on the root alone. If you add a child first and the slice moves before
+  you add the parent, the old pointer can cause a duplicate insert. To cancel
+  a new child, take it out of the slice. A relation that was never loaded (`nil`)
   is left alone, but an existing child put into it, as from a request body, gets only
   its foreign key written: `SaveChanges` returns `ant.ErrNotTracked` if the child
   carries values that differ from its row. `Include` the relation before the edit. A

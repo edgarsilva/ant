@@ -1,6 +1,7 @@
 package change_tracking
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -11,6 +12,218 @@ import (
 	"github.com/skudra-go/ant/qb"
 	"github.com/skudra-go/ant/tests/conformance/fixture"
 )
+
+func TestAddChildInMovingSlice(t *testing.T) {
+	testdb.ForEach(t, func(t *testing.T, target testdb.Target) {
+		ctx := t.Context()
+		app := fixture.OpenApp(t, target)
+		user := fixture.SeedUsers(t, app, "Alice", 30)[0]
+		post := fixture.Post{UserID: user.ID, Title: "new"}
+		user.Posts = []fixture.Post{post}
+		require.NoError(t, ant.Add(ctx, app, &user.Posts[0]))
+		user.Posts = append(user.Posts, fixture.Post{Title: "other"})
+
+		require.NoError(t, ant.Add(ctx, app, &post))
+		require.NoError(t, app.SaveChanges(ctx))
+
+		titles, err := ant.Pluck(
+			ctx,
+			app.Posts.Where(ant.Eq(&fixture.Posts.UserID, user.ID)),
+			&fixture.Posts.Title,
+		)
+		require.NoError(t, err)
+		require.ElementsMatch(t, []string{"new", "new", "other"}, titles)
+
+		user.Posts = append(user.Posts, fixture.Post{Title: "last"})
+		require.NoError(t, ant.Add(ctx, app, &user.Posts[2]))
+		user.Posts = slices.Delete(user.Posts, 0, 1)
+		user.Posts = append(user.Posts, fixture.Post{UserID: user.ID, Title: "cancelled"})
+		require.NoError(t, ant.Add(ctx, app, &user.Posts[2]))
+		user.Posts = user.Posts[:2]
+
+		require.NoError(t, app.SaveChanges(ctx))
+		require.NotZero(t, user.Posts[1].ID)
+
+		titles, err = ant.Pluck(
+			ctx,
+			app.Posts.Where(ant.Eq(&fixture.Posts.UserID, user.ID)),
+			&fixture.Posts.Title,
+		)
+		require.NoError(t, err)
+		require.ElementsMatch(t, []string{"new", "other", "last"}, titles)
+	})
+}
+
+func TestAddChildWithPreviousOwner(t *testing.T) {
+	testdb.ForEach(t, func(t *testing.T, target testdb.Target) {
+		ctx := t.Context()
+		app := fixture.OpenApp(t, target)
+		users := fixture.SeedUsers(t, app, "Alice", 30, "Bob", 31)
+		user := users[1]
+		user.Posts = []fixture.Post{{UserID: users[0].ID, Title: "moved"}}
+		require.NoError(t, ant.Add(ctx, app, &user.Posts[0]))
+		user.Posts = append(user.Posts, fixture.Post{Title: "other"})
+
+		require.NoError(t, app.SaveChanges(ctx))
+		posts, err := app.Posts.NoTracking().Where(ant.Eq(&fixture.Posts.Title, "moved")).All(ctx)
+		require.NoError(t, err)
+		require.Len(t, posts, 1)
+		require.Equal(t, user.ID, posts[0].UserID)
+	})
+}
+
+func TestRemoveAfterAddInSlice(t *testing.T) {
+	testdb.ForEach(t, func(t *testing.T, target testdb.Target) {
+		ctx := t.Context()
+		app := fixture.OpenApp(t, target)
+		user := fixture.SeedUsers(t, app, "Alice", 30)[0]
+		user.Posts = []fixture.Post{{Title: "new"}}
+		require.NoError(t, ant.Add(ctx, app, &user.Posts[0]))
+		require.NoError(t, ant.Remove(ctx, app, &user.Posts[0]))
+		require.NoError(t, app.SaveChanges(ctx))
+		require.NotZero(t, user.Posts[0].ID)
+
+		user.Posts = append(user.Posts, fixture.Post{Title: "cancelled"})
+		child := &user.Posts[1]
+		require.NoError(t, ant.Add(ctx, app, child))
+
+		user.Posts = user.Posts[:1]
+
+		require.NoError(t, ant.Remove(ctx, app, child))
+		require.NoError(t, app.SaveChanges(ctx))
+		titles, err := ant.Pluck(ctx, app.Posts.AllRows(), &fixture.Posts.Title)
+		require.NoError(t, err)
+		require.Equal(t, []string{"new"}, titles)
+	})
+}
+
+func TestAddBeforeTrackingParent(t *testing.T) {
+	testdb.ForEach(t, func(t *testing.T, target testdb.Target) {
+		ctx := t.Context()
+		db := fixture.OpenApp(t, target)
+		user := fixture.SeedUsers(t, db, "Alice", 30)[0]
+		app := ant.Session(db)
+		user.Posts = []fixture.Post{{UserID: user.ID, Title: "first"}}
+		require.NoError(t, ant.Add(ctx, app, &user.Posts[0]))
+		require.NoError(t, ant.Attach(ctx, app, user))
+		user.Posts = append(user.Posts, fixture.Post{Title: "second"})
+
+		require.NoError(t, app.SaveChanges(ctx))
+		titles, err := ant.Pluck(ctx, app.Posts.AllRows(), &fixture.Posts.Title)
+		require.NoError(t, err)
+		require.ElementsMatch(t, []string{"first", "second"}, titles)
+	})
+}
+
+func TestAddParentRollback(t *testing.T) {
+	testdb.ForEach(t, func(t *testing.T, target testdb.Target) {
+		ctx := t.Context()
+		db, err := ant.Open[fixture.NodeDB](ctx, target.Dialect, target.DSN)
+		require.NoError(t, err)
+		t.Cleanup(func() { db.Close() })
+		require.NoError(t, db.EnsureCreated(ctx))
+		app := ant.Session(db)
+		root := &fixture.Node{Name: "root", Children: []fixture.Node{{Name: "child"}}}
+		require.NoError(t, ant.Add(ctx, app, &root.Children[0]))
+		tx, err := ant.Begin(ctx, app)
+		require.NoError(t, err)
+		require.NoError(t, ant.Add(ctx, tx, root))
+		require.NoError(t, tx.Rollback())
+		require.NoError(t, app.SaveChanges(ctx))
+		names, err := ant.Pluck(ctx, db.Nodes.AllRows(), &fixture.Nodes.Name)
+		require.NoError(t, err)
+		require.Equal(t, []string{"child"}, names)
+	})
+}
+
+type Shelf struct {
+	ID    int64
+	Books []Book
+}
+
+type Book struct {
+	ID      string
+	ShelfID int64
+}
+
+type Library struct {
+	ant.Context
+	Shelves ant.Table[Shelf]
+	Books   ant.Table[Book]
+}
+
+func TestCancelSliceAddWithAssignedKey(t *testing.T) {
+	testdb.ForEach(t, func(t *testing.T, target testdb.Target) {
+		ctx := t.Context()
+		db, err := ant.Open[Library](ctx, target.Dialect, target.DSN)
+		require.NoError(t, err)
+		t.Cleanup(func() { db.Close() })
+		require.NoError(t, db.EnsureCreated(ctx))
+
+		shelf := &Shelf{}
+		require.NoError(t, db.Shelves.Insert(ctx, shelf))
+		require.NoError(t, db.Books.Insert(ctx, &Book{ID: "existing", ShelfID: shelf.ID}))
+		app := ant.Session(db)
+		require.NoError(t, ant.Attach(ctx, app, shelf))
+		shelf.Books = []Book{{ID: "existing"}}
+		book := &shelf.Books[0]
+		require.NoError(t, ant.Add(ctx, app, book))
+
+		shelf.Books = nil
+
+		require.NoError(t, ant.Remove(ctx, app, book))
+		require.NoError(t, app.SaveChanges(ctx))
+		_, err = db.Books.Find(ctx, book.ID)
+		require.NoError(t, err)
+	})
+}
+
+func TestAddInTree(t *testing.T) {
+	for _, name := range []string{"child first", "nested", "initially empty"} {
+		t.Run(name, func(t *testing.T) {
+			testdb.ForEach(t, func(t *testing.T, target testdb.Target) {
+				ctx := t.Context()
+				db, err := ant.Open[fixture.NodeDB](ctx, target.Dialect, target.DSN)
+				require.NoError(t, err)
+				t.Cleanup(func() { db.Close() })
+				require.NoError(t, db.EnsureCreated(ctx))
+				app := ant.Session(db)
+				root := &fixture.Node{Name: "root"}
+				parent := root
+				want := []string{"root", "child", "other"}
+
+				switch name {
+				case "nested":
+					require.NoError(t, ant.Add(ctx, app, root))
+					root.Children = []fixture.Node{{Name: "middle"}}
+					parent = &root.Children[0]
+
+					want = append(want, "middle")
+				case "initially empty":
+					require.NoError(t, ant.Add(ctx, app, root))
+					require.NoError(t, ant.Add(ctx, app, &fixture.Node{Name: "independent"}))
+
+					want = append(want, "independent")
+				}
+
+				parent.Children = []fixture.Node{{Name: "child"}}
+				require.NoError(t, ant.Add(ctx, app, &parent.Children[0]))
+
+				if name == "child first" {
+					require.NoError(t, ant.Add(ctx, app, root))
+				}
+
+				parent.Children = append(parent.Children, fixture.Node{Name: "other"})
+
+				require.NoError(t, app.SaveChanges(ctx))
+				names, err := ant.Pluck(ctx, db.Nodes.AllRows(), &fixture.Nodes.Name)
+				require.NoError(t, err)
+				require.ElementsMatch(t, want, names)
+				require.Equal(t, &parent.ID, parent.Children[0].ParentID)
+			})
+		})
+	}
+}
 
 func TestSaveChanges(t *testing.T) {
 	testdb.ForEach(t, func(t *testing.T, target testdb.Target) {

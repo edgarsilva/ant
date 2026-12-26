@@ -627,8 +627,10 @@ type Tracker struct {
 	// order lists the entries oldest first, so that Entries need not sort them
 	// on every save. It can also hold entries that are tracked no longer, which
 	// compact takes out, and sorted says it is still in the order of seq.
-	order  []*Entry
-	sorted bool
+	order     []*Entry
+	sorted    bool
+	owners    sliceOwners
+	sliceAdds map[unsafe.Pointer]identity
 	// deletions holds the deletions of each row whose entries were forgotten,
 	// so that a rollback that comes late can tell a newer deletion happened. It
 	// holds a row only while one of its deletions is unsettled.
@@ -843,6 +845,7 @@ func (t *Tracker) list(e *Entry) {
 
 // compact takes the entries that are tracked no longer out of order.
 func (t *Tracker) compact() {
+	t.owners = sliceOwners{}
 	kept := t.order[:0]
 
 	for _, e := range t.order {
@@ -985,6 +988,208 @@ func (t *Tracker) Member(entity unsafe.Pointer) *Entry {
 	}
 
 	return e
+}
+
+type sliceOwners struct {
+	scanned    int
+	byRelation map[*meta.Relation][]unsafe.Pointer
+}
+
+func writable(r *meta.Relation) bool {
+	return r.Pivot == nil || !r.Pivot.ReadOnly
+}
+
+// AddInSlice leaves the insert with the owning slice and remembers it for Remove.
+func (t *Tracker) AddInSlice(m *meta.Model, entity unsafe.Pointer) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	t.wake()
+
+	for _, e := range t.order[t.owners.scanned:] {
+		if e.gone {
+			continue
+		}
+
+		for _, r := range e.Model.Relations {
+			if !writable(r) {
+				continue
+			}
+
+			if t.owners.byRelation == nil {
+				t.owners.byRelation = make(map[*meta.Relation][]unsafe.Pointer)
+			}
+
+			t.owners.byRelation[r] = append(t.owners.byRelation[r], e.Entity)
+		}
+	}
+
+	t.owners.scanned = len(t.order)
+
+	seen := make(map[unsafe.Pointer]bool)
+
+	for r, parents := range t.owners.byRelation {
+		for _, parent := range parents {
+			if *(*unsafe.Pointer)(r.Slot(parent)) == nil {
+				continue
+			}
+
+			e := t.entries[parent]
+			if e != nil && e.State != Deleted && t.owns(r, parent, m, entity, seen) {
+				t.rememberAdd(m, entity)
+
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
+func (t *Tracker) rememberAdd(m *meta.Model, p unsafe.Pointer) {
+	if t.sliceAdds == nil {
+		t.sliceAdds = make(map[unsafe.Pointer]identity)
+	}
+
+	id, _ := keyOf(m, p)
+	t.sliceAdds[p] = id
+}
+
+// CancelSliceAdd consumes an Add for the same element, even after it left its slice.
+func (t *Tracker) CancelSliceAdd(m *meta.Model, p unsafe.Pointer) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	want, ok := t.sliceAdds[p]
+	if !ok {
+		return false
+	}
+
+	delete(t.sliceAdds, p)
+	id, _ := keyOf(m, p)
+
+	return id == want
+}
+
+// SavedSlices releases the addresses of pending slice inserts after a successful save.
+func (t *Tracker) SavedSlices() (Change, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	if len(t.sliceAdds) == 0 {
+		return Change{}, false
+	}
+
+	adds := t.sliceAdds
+	t.sliceAdds = nil
+
+	return Change{
+		undo: func() {
+			t.mu.Lock()
+			defer t.mu.Unlock()
+
+			maps.Copy(adds, t.sliceAdds)
+			t.sliceAdds = adds
+		},
+	}, true
+}
+
+func contains(r *meta.Relation, parent, entity unsafe.Pointer) bool {
+	children := (*run)(r.Slot(parent))
+	offset := uintptr(entity) - uintptr(children.base)
+	size := r.Target.Size()
+
+	return offset < uintptr(children.n)*size && offset%size == 0
+}
+
+func (t *Tracker) owns(
+	r *meta.Relation,
+	parent unsafe.Pointer,
+	m *meta.Model,
+	entity unsafe.Pointer,
+	seen map[unsafe.Pointer]bool,
+) bool {
+	if r.Kind == meta.Many && r.Target == m.Type && contains(r, parent, entity) {
+		return true
+	}
+
+	target := meta.OfType(r.Target)
+	if len(target.Relations) == 0 {
+		return false
+	}
+
+	for _, p := range r.Related(parent) {
+		if seen[p] || t.entries[p] != nil {
+			continue
+		}
+
+		seen[p] = true
+
+		for _, next := range target.Relations {
+			if writable(next) && !next.Empty(p) && t.owns(next, p, m, entity, seen) {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
+// AdoptAdded drops independent insert marks on new slice elements reachable from a new parent.
+func (t *Tracker) AdoptAdded(
+	m *meta.Model,
+	entity unsafe.Pointer,
+	isNew func(*meta.Model, unsafe.Pointer) bool,
+) []Change {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	t.wake()
+
+	if len(t.entries) == 0 {
+		return nil
+	}
+
+	var changes []Change
+
+	seen := make(map[unsafe.Pointer]bool)
+
+	var visit func(*meta.Model, unsafe.Pointer)
+
+	visit = func(model *meta.Model, parent unsafe.Pointer) {
+		for _, r := range model.Relations {
+			if !writable(r) || r.Empty(parent) {
+				continue
+			}
+
+			target := meta.OfType(r.Target)
+
+			for _, p := range r.Related(parent) {
+				e := t.entries[p]
+				if r.Kind == meta.Many && e != nil && e.State == Added && isNew(target, p) {
+					t.forget(e)
+					t.rememberAdd(target, p)
+
+					changes = append(changes, Change{
+						undo: func() {
+							t.CancelSliceAdd(target, p)
+							t.Restore(e)
+						},
+					})
+				} else if e != nil {
+					continue
+				}
+
+				if !seen[p] {
+					seen[p] = true
+					visit(target, p)
+				}
+			}
+		}
+	}
+	visit(m, entity)
+
+	return changes
 }
 
 // Track starts tracking entity in the given state, or changes its state.
@@ -1136,6 +1341,8 @@ func (t *Tracker) Move(e *Entry, entity unsafe.Pointer) *Entry {
 
 // move is Move, with the tracker locked.
 func (t *Tracker) move(e *Entry, entity unsafe.Pointer) (displaced *Entry) {
+	t.owners = sliceOwners{}
+
 	if t.entries[e.Entity] == e {
 		delete(t.entries, e.Entity)
 	}
@@ -1164,6 +1371,8 @@ func (t *Tracker) move(e *Entry, entity unsafe.Pointer) (displaced *Entry) {
 // setAside gives a removed entry a private copy of its row for an address, with
 // the tracker locked.
 func (t *Tracker) setAside(e *Entry) {
+	t.owners = sliceOwners{}
+
 	if t.entries[e.Entity] == e {
 		delete(t.entries, e.Entity)
 	}
@@ -1492,6 +1701,7 @@ func (t *Tracker) forgetBetween(mark, end uint64) {
 }
 
 func (t *Tracker) forget(e *Entry) {
+	t.owners = sliceOwners{}
 	e.gone = true
 
 	if t.entries[e.Entity] == e {
@@ -1523,6 +1733,8 @@ func (t *Tracker) Restore(e *Entry) {
 
 // restore is Restore, with the tracker locked.
 func (t *Tracker) restore(e *Entry) {
+	t.owners = sliceOwners{}
+
 	if other, ok := t.entries[e.Entity]; ok && other != e {
 		if e.snapshot == nil {
 			return
@@ -1555,8 +1767,10 @@ func (t *Tracker) Clear() {
 
 	clear(t.entries)
 	clear(t.first)
+	t.sliceAdds = nil
 
 	t.order, t.sorted, t.pending = nil, true, nil
+	t.owners = sliceOwners{}
 }
 
 // Entries returns every entry, oldest first.
@@ -1573,6 +1787,7 @@ func (t *Tracker) Entries() []*Entry {
 	}
 
 	if !t.sorted {
+		t.owners = sliceOwners{}
 		slices.SortFunc(t.order, func(a, b *Entry) int { return cmp.Compare(a.seq, b.seq) })
 		t.sorted = true
 	}
