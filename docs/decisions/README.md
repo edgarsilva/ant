@@ -679,6 +679,7 @@ Before changing a file, read the decisions about it.
 | `tests/conformance/change_tracking/with_test.go` | [148](148-a-query-with-computed-fields-stays-tracked.md) |
 | `tests/conformance/developer_tooling/builder_errors_test.go` | [1](001-ant-ordered-replaces-cmp-ordered.md) [4](004-conditions-are-not-tied-to-a-model.md) [17](017-implemented-ahead-of-the-skeleton.md) [18](018-wrong-model-detection.md) [100](100-probes-are-named-after-their-model-in-the-plural.md) [232](232-probe-mistakes-are-caught-by-antvet-not-the-compiler.md) |
 | `tests/conformance/developer_tooling/constraint_test.go` | [210](210-a-violation-names-its-constraint.md) |
+| `tests/conformance/developer_tooling/development_logger_test.go` | [300](300-development-logs-show-one-line-of-sql.md) |
 | `tests/conformance/developer_tooling/error_hints_test.go` | [231](231-probe-errors-name-the-call-and-the-fix.md) |
 | `tests/conformance/developer_tooling/error_kind_test.go` | [180](180-one-kind-tells-a-handler-what-an-error-is.md) |
 | `tests/conformance/developer_tooling/explain_test.go` | [164](164-explain-reads-each-databases-plan-statement.md) |
@@ -742,6 +743,7 @@ Before changing a file, read the decisions about it.
 | `tests/conformance/writing/upsert_filter_test.go` | [291](291-an-upserts-conditions-are-read-before-its-update.md) |
 | `tests/conformance/writing/upsert_partial_index_test.go` | [124](124-a-conflict-target-repeats-a-partial-indexs-predicate.md) |
 | `tests/conformance/writing/upsert_test.go` | [229](229-upsert-and-merge-keep-soft-deletes-and-kinds.md) [271](271-upsert-reads-an-insert-back-by-its-primary-key.md) |
+| `tests/docs/agents_test.go` | [71](071-dependencies-stay-out-of-the-root-package.md) |
 | `tests/features/README.md` | [26](026-feature-examples-run-on-postgresql-only.md) |
 | `tests/features/change_tracking/batched_updates_test.go` | [265](265-changed-rows-of-one-model-share-an-update.md) |
 | `tests/features/change_tracking/batched_updates_trigger_test.go` | [265](265-changed-rows-of-one-model-share-an-update.md) |
@@ -894,6 +896,7 @@ Before changing a file, read the decisions about it.
 | `tests/property/regressions_test.go` | [93](093-tracking-follows-what-a-save-wrote.md) |
 | `tests/property/tracker_test.go` | [93](093-tracking-follows-what-a-save-wrote.md) [264](264-tracked-rows-get-entries-when-something-asks-for-one.md) [292](292-a-mark-belongs-to-the-row-not-to-its-address.md) |
 | `tooling_dev_logger.go` | [300](300-development-logs-show-one-line-of-sql.md) |
+| `tooling_dev_logger_internal_test.go` | [300](300-development-logs-show-one-line-of-sql.md) |
 | `tooling_diagnostics.go` | [70](070-dryrun-really-runs.md) [212](212-n-plus-one-warns-by-default-and-counts-reads.md) [213](213-anttest-fails-a-test-on-diagnostics.md) [226](226-transaction-controls-are-statements-to-interceptors.md) [256](256-a-session-is-a-diagnostics-scope-of-its-own.md) |
 | `tooling_intercept.go` | [46](046-interceptors.md) [206](206-driver-error-text-is-value-free-by-default.md) [207](207-outcome-reported-when-rows-finish.md) [226](226-transaction-controls-are-statements-to-interceptors.md) [300](300-development-logs-show-one-line-of-sql.md) |
 | `tooling_intercept_internal_test.go` | [206](206-driver-error-text-is-value-free-by-default.md) |

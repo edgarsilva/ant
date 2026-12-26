@@ -11,21 +11,20 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 	"unicode"
 
-	"github.com/mattn/go-isatty"
-
 	"github.com/skudra-go/ant/dialect"
 	"github.com/skudra-go/ant/schema"
 )
 
 // WithDevelopmentLogger writes one readable line per statement to w, with the
-// call site, duration and row count when known. Color is enabled on a terminal
-// unless NO_COLOR is set. A nil level means Debug; a *slog.LevelVar can change
+// call site, duration and row count when known. Color is enabled for character
+// devices unless NO_COLOR is nonempty. A nil level means Debug; a *slog.LevelVar can change
 // the level at runtime. SlowThreshold marks slow statements, and LogValues
 // substitutes supported values into the displayed SQL. Redacted arguments stay
 // hidden, including in driver errors.
@@ -69,21 +68,75 @@ func developmentCaller() string {
 	n := runtime.Callers(2, pcs[:])
 	frames := runtime.CallersFrames(pcs[:n])
 
+	var fallback runtime.Frame
+
 	for {
 		f, more := frames.Next()
 		internal := strings.HasPrefix(f.Function, antPackage+".") ||
 			strings.HasPrefix(f.Function, antPackage+"/internal/")
 
 		if f.File != "" && !internal {
-			dir, name := filepath.Split(f.File)
+			if fallback.File == "" {
+				fallback = f
+			}
 
-			return filepath.Base(dir) + "/" + name + ":" + strconv.Itoa(f.Line)
+			if !standardCaller(f, developmentMainModule) {
+				return callerLocation(f)
+			}
 		}
 
 		if !more {
-			return ""
+			return callerLocation(fallback)
 		}
 	}
+}
+
+var developmentMainModule = sync.OnceValue(func() string {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return ""
+	}
+
+	return info.Main.Path
+})
+
+var developmentStandardSource = sync.OnceValue(func() string {
+	pc := reflect.ValueOf(runtime.GC).Pointer()
+
+	file, _ := runtime.FuncForPC(pc).FileLine(pc)
+	if !filepath.IsAbs(file) {
+		return ""
+	}
+
+	return filepath.Dir(filepath.Dir(file)) + string(filepath.Separator)
+})
+
+func standardCaller(f runtime.Frame, mainModule func() string) bool {
+	if src := developmentStandardSource(); src != "" && filepath.IsAbs(f.File) {
+		return strings.HasPrefix(filepath.Clean(f.File), src)
+	}
+
+	function, _, _ := strings.Cut(f.Function, "[")
+
+	first, _, qualified := strings.Cut(function, "/")
+	if qualified && strings.Contains(first, ".") || strings.HasPrefix(function, "main.") {
+		return false
+	}
+
+	main := mainModule()
+
+	return main == "" ||
+		(!strings.HasPrefix(function, main+".") && !strings.HasPrefix(function, main+"/"))
+}
+
+func callerLocation(f runtime.Frame) string {
+	if f.File == "" {
+		return ""
+	}
+
+	dir, name := filepath.Split(f.File)
+
+	return filepath.Base(dir) + "/" + name + ":" + strconv.Itoa(f.Line)
 }
 
 func (l *logging) logDevelopment(ctx context.Context, level slog.Level, s *Statement, o Outcome) {
@@ -93,20 +146,24 @@ func (l *logging) logDevelopment(ctx context.Context, level slog.Level, s *State
 
 	caller, _ := ctx.Value(developmentCallerKey{}).(string)
 
-	var literal func(any) string
+	var literal func(any) (string, bool)
 
 	if l.sensitive {
-		literal = l.dev.literal
+		literal = func(value any) (string, bool) {
+			text := l.dev.literal(value)
+
+			return text, text != ""
+		}
 	}
 
-	text, hidden := dialect.PreviewSQL(l.dev.dialect, s.SQL, s.Args, literal)
+	preview := dialect.PreviewSQL(l.dev.dialect, s.SQL, s.Args, literal)
 
 	attrs := []slog.Attr{
 		slog.String(
 			"caller",
 			caller,
 		),
-		slog.String("sql", text),
+		slog.String("sql", preview.Text),
 		slog.Duration("duration", o.Duration),
 	}
 
@@ -117,8 +174,8 @@ func (l *logging) logDevelopment(ctx context.Context, level slog.Level, s *State
 	if o.Err != nil {
 		detail := SafeErrorText(o.Err)
 
-		if l.sensitive && !hidden {
-			detail = o.Err.Error()
+		if l.sensitive && !preview.HidesArguments {
+			detail = strings.TrimPrefix(o.Err.Error(), "ERROR: ")
 		}
 
 		attrs = append(attrs, slog.String("error", detail))
@@ -136,14 +193,23 @@ func (d *developmentLog) literal(value any) string {
 	case nil:
 		return "NULL"
 	case time.Time:
-		layout := time.RFC3339Nano
-
-		if dialect.SyntaxOf(d.dialect).UTCTimes {
-			v = v.UTC()
-			layout = "2006-01-02 15:04:05.999999999"
+		switch d.dialect.Name() {
+		case "postgres":
+			return d.literals.Literal(v.Truncate(time.Microsecond).Format(time.RFC3339Nano))
+		case "sqlite":
+			return d.literals.Literal(v.UTC().Format(dialect.SyntaxOf(d.dialect).TimeLayout))
+		case "mariadb":
+			if v.IsZero() {
+				return d.literals.Literal("0000-00-00")
+			}
+		case "sqlserver":
+			v = v.Truncate(100 * time.Nanosecond)
+		case "mysql":
+		default:
+			return ""
 		}
 
-		return d.literals.Literal(v.Format(layout))
+		return d.literals.Literal(v.UTC().Format("2006-01-02 15:04:05.999999999"))
 	}
 
 	v := reflect.ValueOf(value)
@@ -194,13 +260,18 @@ type developmentHandler struct {
 }
 
 func developmentColor(w io.Writer) bool {
-	if _, disabled := os.LookupEnv("NO_COLOR"); disabled {
+	if os.Getenv("NO_COLOR") != "" {
 		return false
 	}
 
 	f, ok := w.(*os.File)
+	if !ok || f == nil {
+		return false
+	}
 
-	return ok && (isatty.IsTerminal(f.Fd()) || isatty.IsCygwinTerminal(f.Fd()))
+	info, err := f.Stat()
+
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
 }
 
 // Handle writes a development statement as one line.
