@@ -17,7 +17,9 @@ tests: [tests/conformance/change_tracking/save_changes_test.go]
 
 ## Decision
 
-`Add` checks for membership while the address still identifies the element, including in a new child's own slice. If the child is added first, adding its parent takes over the insert while the element is still at that address.
+`Add` checks the writable slices of directly tracked parents while the address still identifies the element. It only checks slices of the type being added. Adding a user therefore never searches the posts of previously added users. If the child is added first, tracking its parent takes over the insert while the element is still at that address.
+
+Call `Add` on the root alone for a new graph. `SaveChanges` follows the whole graph. Calling `Add` separately on a grandchild in an untracked child's slice can still duplicate it if that slice moves before the save. Searching every untracked descendant on each call would make importing parents with children quadratic.
 
 The application must keep the child in the tracked graph until the save. `Remove` cancels an independent insert, but a child still in the slice is still inserted. Taking the child out of the slice cancels that insert. A separate value with identical fields still gets its own insert.
 

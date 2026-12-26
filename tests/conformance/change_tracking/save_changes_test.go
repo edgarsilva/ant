@@ -115,6 +115,24 @@ func TestAddBeforeTrackingParent(t *testing.T) {
 	})
 }
 
+func TestRepeatAddAfterMovingIntoSlice(t *testing.T) {
+	testdb.ForEach(t, func(t *testing.T, target testdb.Target) {
+		ctx := t.Context()
+		app := fixture.OpenApp(t, target)
+		user := fixture.SeedUsers(t, app, "Alice", 30)[0]
+		posts := []fixture.Post{{Title: "first", UserID: user.ID}}
+		require.NoError(t, ant.Add(ctx, app, &posts[0]))
+		user.Posts = posts
+		require.NoError(t, ant.Add(ctx, app, &user.Posts[0]))
+		user.Posts = append(user.Posts, fixture.Post{Title: "second"})
+
+		require.NoError(t, app.SaveChanges(ctx))
+		titles, err := ant.Pluck(ctx, app.Posts.AllRows(), &fixture.Posts.Title)
+		require.NoError(t, err)
+		require.ElementsMatch(t, []string{"first", "second"}, titles)
+	})
+}
+
 func TestAddParentRollback(t *testing.T) {
 	testdb.ForEach(t, func(t *testing.T, target testdb.Target) {
 		ctx := t.Context()
@@ -162,24 +180,77 @@ func TestCancelSliceAddWithAssignedKey(t *testing.T) {
 
 		shelf := &Shelf{}
 		require.NoError(t, db.Shelves.Insert(ctx, shelf))
-		require.NoError(t, db.Books.Insert(ctx, &Book{ID: "existing", ShelfID: shelf.ID}))
-		app := ant.Session(db)
-		require.NoError(t, ant.Attach(ctx, app, shelf))
-		shelf.Books = []Book{{ID: "existing"}}
-		book := &shelf.Books[0]
-		require.NoError(t, ant.Add(ctx, app, book))
 
-		shelf.Books = nil
+		for _, name := range []string{"untracked", "attached", "rollback", "later add"} {
+			t.Run(name, func(t *testing.T) {
+				app := ant.Session(db)
+				owner := &Shelf{ID: shelf.ID, Books: []Book{{ID: name, ShelfID: shelf.ID}}}
+				book := &owner.Books[0]
+				require.NoError(t, db.Books.Insert(ctx, book))
 
-		require.NoError(t, ant.Remove(ctx, app, book))
-		require.NoError(t, app.SaveChanges(ctx))
-		_, err = db.Books.Find(ctx, book.ID)
+				require.NoError(t, ant.Attach(ctx, app, owner))
+
+				switch name {
+				case "rollback", "later add":
+					tx, err := ant.Begin(ctx, app)
+					require.NoError(t, err)
+					require.NoError(t, ant.Add(ctx, tx, book))
+
+					if name == "later add" {
+						require.NoError(t, ant.Add(ctx, app, book))
+					}
+
+					require.NoError(t, tx.Rollback())
+				default:
+					if name == "attached" {
+						require.NoError(t, ant.Attach(ctx, app, book))
+					}
+
+					require.NoError(t, ant.Add(ctx, app, book))
+				}
+
+				owner.Books = nil
+
+				require.NoError(t, ant.Remove(ctx, app, book))
+				require.NoError(t, app.SaveChanges(ctx))
+				_, err := db.Books.Find(ctx, book.ID)
+
+				if name == "rollback" {
+					require.ErrorIs(t, err, ant.ErrNotFound)
+				} else {
+					require.NoError(t, err)
+				}
+			})
+		}
+	})
+}
+
+func TestAddOnlyChecksDirectSlicesOfTrackedParents(t *testing.T) {
+	testdb.ForEach(t, func(t *testing.T, target testdb.Target) {
+		ctx := t.Context()
+		db, err := ant.Open[fixture.NodeDB](ctx, target.Dialect, target.DSN)
 		require.NoError(t, err)
+		t.Cleanup(func() { db.Close() })
+
+		app := ant.Session(db)
+		root := &fixture.Node{Children: []fixture.Node{{Children: []fixture.Node{{}}}}}
+		middle := &root.Children[0]
+		leaf := &middle.Children[0]
+
+		require.NoError(t, ant.Add(ctx, app, root))
+		require.NoError(t, ant.Add(ctx, app, middle))
+		require.NoError(t, ant.Add(ctx, app, leaf))
+
+		tracked, err := ant.Tracked[fixture.Node](ctx, app)
+		require.NoError(t, err)
+		require.Len(t, tracked, 2)
+		require.Same(t, root, tracked[0])
+		require.Same(t, leaf, tracked[1])
 	})
 }
 
 func TestAddInTree(t *testing.T) {
-	for _, name := range []string{"child first", "nested", "initially empty"} {
+	for _, name := range []string{"child first", "nested root only", "nested tracked parent", "initially empty"} {
 		t.Run(name, func(t *testing.T) {
 			testdb.ForEach(t, func(t *testing.T, target testdb.Target) {
 				ctx := t.Context()
@@ -193,9 +264,14 @@ func TestAddInTree(t *testing.T) {
 				want := []string{"root", "child", "other"}
 
 				switch name {
-				case "nested":
+				case "nested root only", "nested tracked parent":
 					require.NoError(t, ant.Add(ctx, app, root))
 					root.Children = []fixture.Node{{Name: "middle"}}
+
+					if name == "nested tracked parent" {
+						require.NoError(t, app.SaveChanges(ctx))
+					}
+
 					parent = &root.Children[0]
 
 					want = append(want, "middle")
@@ -207,7 +283,10 @@ func TestAddInTree(t *testing.T) {
 				}
 
 				parent.Children = []fixture.Node{{Name: "child"}}
-				require.NoError(t, ant.Add(ctx, app, &parent.Children[0]))
+
+				if name != "nested root only" {
+					require.NoError(t, ant.Add(ctx, app, &parent.Children[0]))
+				}
 
 				if name == "child first" {
 					require.NoError(t, ant.Add(ctx, app, root))

@@ -26,7 +26,30 @@ func BenchmarkAdd(b *testing.B) {
 	}
 	defer tree.Close()
 
-	for _, n := range []int{4000, 8000, 16000} {
+	for _, n := range []int{1000, 2000, 4000, 8000, 16000, 20000} {
+		b.Run(fmt.Sprintf("usersWithTenPosts/%d", n), func(b *testing.B) {
+			rows := make([]fixture.User, n)
+			for i := range rows {
+				rows[i].Posts = make([]fixture.Post, 10)
+			}
+
+			for b.Loop() {
+				b.StopTimer()
+
+				db := ant.Session(users)
+
+				b.StartTimer()
+
+				for i := range rows {
+					if err := ant.Add(ctx, db, &rows[i]); err != nil {
+						b.Fatal(err)
+					}
+				}
+			}
+		})
+	}
+
+	for _, n := range []int{1000, 2000, 4000, 8000, 16000, 20000} {
 		b.Run(fmt.Sprintf("posts/%d", n), func(b *testing.B) {
 			for b.Loop() {
 				b.StopTimer()

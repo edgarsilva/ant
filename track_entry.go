@@ -87,10 +87,16 @@ func mark[T any](ctx context.Context, h Handle, entity *T, state track.State) er
 			s.record(ctx, changes...)
 		}
 
-		if state == track.Added && isNew(model, p) && s.tracker.AddInSlice(model, p) {
-			return nil
+		if state == track.Added && isNew(model, p) {
+			if change, owned := s.tracker.AddInSlice(model, p); owned {
+				s.record(ctx, change)
+
+				return nil
+			}
 		}
 	} else {
+		cancelled := s.tracker.CancelSliceAdd(model, p)
+
 		e := s.tracker.At(model, p)
 		if e != nil && e.State == track.Added {
 			s.tracker.Remove(model, p)
@@ -98,7 +104,7 @@ func mark[T any](ctx context.Context, h Handle, entity *T, state track.State) er
 			return nil
 		}
 
-		if e == nil && s.tracker.CancelSliceAdd(model, p) {
+		if cancelled {
 			return nil
 		}
 	}

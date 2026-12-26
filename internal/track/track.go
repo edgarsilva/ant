@@ -630,7 +630,7 @@ type Tracker struct {
 	order     []*Entry
 	sorted    bool
 	owners    sliceOwners
-	sliceAdds map[unsafe.Pointer]identity
+	sliceAdds map[unsafe.Pointer]*sliceAdd
 	// deletions holds the deletions of each row whose entries were forgotten,
 	// so that a rollback that comes late can tell a newer deletion happened. It
 	// holds a row only while one of its deletions is unsettled.
@@ -991,8 +991,8 @@ func (t *Tracker) Member(entity unsafe.Pointer) *Entry {
 }
 
 type sliceOwners struct {
-	scanned    int
-	byRelation map[*meta.Relation][]unsafe.Pointer
+	scanned  int
+	byTarget map[reflect.Type]map[*meta.Relation][]unsafe.Pointer
 }
 
 func writable(r *meta.Relation) bool {
@@ -1000,7 +1000,7 @@ func writable(r *meta.Relation) bool {
 }
 
 // AddInSlice leaves the insert with the owning slice and remembers it for Remove.
-func (t *Tracker) AddInSlice(m *meta.Model, entity unsafe.Pointer) bool {
+func (t *Tracker) AddInSlice(m *meta.Model, entity unsafe.Pointer) (Change, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
@@ -1012,47 +1012,102 @@ func (t *Tracker) AddInSlice(m *meta.Model, entity unsafe.Pointer) bool {
 		}
 
 		for _, r := range e.Model.Relations {
-			if !writable(r) {
+			if r.Kind != meta.Many || !writable(r) {
 				continue
 			}
 
-			if t.owners.byRelation == nil {
-				t.owners.byRelation = make(map[*meta.Relation][]unsafe.Pointer)
+			if t.owners.byTarget == nil {
+				t.owners.byTarget = make(map[reflect.Type]map[*meta.Relation][]unsafe.Pointer)
 			}
 
-			t.owners.byRelation[r] = append(t.owners.byRelation[r], e.Entity)
+			relations := t.owners.byTarget[r.Target]
+			if relations == nil {
+				relations = make(map[*meta.Relation][]unsafe.Pointer)
+				t.owners.byTarget[r.Target] = relations
+			}
+
+			relations[r] = append(relations[r], e.Entity)
 		}
 	}
 
 	t.owners.scanned = len(t.order)
 
-	seen := make(map[unsafe.Pointer]bool)
+	for r, parents := range t.owners.byTarget[m.Type] {
+		size := r.Target.Size()
 
-	for r, parents := range t.owners.byRelation {
 		for _, parent := range parents {
-			if *(*unsafe.Pointer)(r.Slot(parent)) == nil {
+			children := (*run)(r.Slot(parent))
+			if children.n == 0 {
 				continue
 			}
 
-			e := t.entries[parent]
-			if e != nil && e.State != Deleted && t.owns(r, parent, m, entity, seen) {
-				t.rememberAdd(m, entity)
+			offset := uintptr(entity) - uintptr(children.base)
+			if offset >= uintptr(children.n)*size || offset%size != 0 {
+				continue
+			}
 
-				return true
+			if e := t.entries[parent]; e != nil && e.State != Deleted {
+				return t.rememberAdd(m, entity), true
 			}
 		}
 	}
 
-	return false
+	return Change{}, false
 }
 
-func (t *Tracker) rememberAdd(m *meta.Model, p unsafe.Pointer) {
+type sliceAdd struct {
+	id       identity
+	previous *sliceAdd
+	undone   bool
+}
+
+func (a *sliceAdd) pending() *sliceAdd {
+	for a != nil && a.undone {
+		a = a.previous
+	}
+
+	return a
+}
+
+func (t *Tracker) rememberAdd(m *meta.Model, p unsafe.Pointer) Change {
+	var independent *Entry
+
+	if e := t.entries[p]; e != nil && e.State == Added {
+		independent = e
+		t.forget(e)
+	}
+
 	if t.sliceAdds == nil {
-		t.sliceAdds = make(map[unsafe.Pointer]identity)
+		t.sliceAdds = make(map[unsafe.Pointer]*sliceAdd)
 	}
 
 	id, _ := keyOf(m, p)
-	t.sliceAdds[p] = id
+	add := &sliceAdd{id: id, previous: t.sliceAdds[p]}
+	t.sliceAdds[p] = add
+
+	return Change{
+		keep: func() { add.previous = nil },
+		undo: func() {
+			t.mu.Lock()
+			defer t.mu.Unlock()
+
+			add.undone = true
+
+			if t.sliceAdds[p] != add {
+				return
+			}
+
+			if previous := add.pending(); previous == nil {
+				delete(t.sliceAdds, p)
+			} else {
+				t.sliceAdds[p] = previous
+			}
+
+			if independent != nil {
+				t.restore(independent)
+			}
+		},
+	}
 }
 
 // CancelSliceAdd consumes an Add for the same element, even after it left its slice.
@@ -1068,7 +1123,7 @@ func (t *Tracker) CancelSliceAdd(m *meta.Model, p unsafe.Pointer) bool {
 	delete(t.sliceAdds, p)
 	id, _ := keyOf(m, p)
 
-	return id == want
+	return id == want.id
 }
 
 // SavedSlices releases the addresses of pending slice inserts after a successful save.
@@ -1088,51 +1143,18 @@ func (t *Tracker) SavedSlices() (Change, bool) {
 			t.mu.Lock()
 			defer t.mu.Unlock()
 
+			for p, add := range adds {
+				if pending := add.pending(); pending == nil {
+					delete(adds, p)
+				} else {
+					adds[p] = pending
+				}
+			}
+
 			maps.Copy(adds, t.sliceAdds)
 			t.sliceAdds = adds
 		},
 	}, true
-}
-
-func contains(r *meta.Relation, parent, entity unsafe.Pointer) bool {
-	children := (*run)(r.Slot(parent))
-	offset := uintptr(entity) - uintptr(children.base)
-	size := r.Target.Size()
-
-	return offset < uintptr(children.n)*size && offset%size == 0
-}
-
-func (t *Tracker) owns(
-	r *meta.Relation,
-	parent unsafe.Pointer,
-	m *meta.Model,
-	entity unsafe.Pointer,
-	seen map[unsafe.Pointer]bool,
-) bool {
-	if r.Kind == meta.Many && r.Target == m.Type && contains(r, parent, entity) {
-		return true
-	}
-
-	target := meta.OfType(r.Target)
-	if len(target.Relations) == 0 {
-		return false
-	}
-
-	for _, p := range r.Related(parent) {
-		if seen[p] || t.entries[p] != nil {
-			continue
-		}
-
-		seen[p] = true
-
-		for _, next := range target.Relations {
-			if writable(next) && !next.Empty(p) && t.owns(next, p, m, entity, seen) {
-				return true
-			}
-		}
-	}
-
-	return false
 }
 
 // AdoptAdded drops independent insert marks on new slice elements reachable from a new parent.
@@ -1167,15 +1189,7 @@ func (t *Tracker) AdoptAdded(
 			for _, p := range r.Related(parent) {
 				e := t.entries[p]
 				if r.Kind == meta.Many && e != nil && e.State == Added && isNew(target, p) {
-					t.forget(e)
-					t.rememberAdd(target, p)
-
-					changes = append(changes, Change{
-						undo: func() {
-							t.CancelSliceAdd(target, p)
-							t.Restore(e)
-						},
-					})
+					changes = append(changes, t.rememberAdd(target, p))
 				} else if e != nil {
 					continue
 				}
