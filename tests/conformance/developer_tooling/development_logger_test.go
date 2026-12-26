@@ -173,17 +173,38 @@ func TestDevelopmentLoggingBatchCaller(t *testing.T) {
 
 		out.Reset()
 
-		users, err := db.Users.Include(&fixture.Users.Posts).All(ctx)
+		const levels = 4
+
+		users, err := includePostsAndAuthors(db.Users.Query(), levels).All(ctx)
 		require.NoError(t, err)
 		require.Len(t, users, 1)
 		require.Len(t, users[0].Posts, 1)
 		require.Contains(t, out.String(), "FROM "+target.Dialect.Quote("posts"))
+		require.Equal(t, 1+2*levels, strings.Count(out.String(), "\n"))
 		require.NotContains(t, out.String(), "slices/iter.go")
 
 		for line := range strings.Lines(out.String()) {
 			require.Regexp(t, `development_logger_test\.go:\d+`, line)
 		}
 	})
+}
+
+func includePostsAndAuthors(q *ant.Query[fixture.User], levels int) *ant.Query[fixture.User] {
+	if levels == 0 {
+		return q
+	}
+
+	return q.Include(
+		&fixture.Users.Posts,
+		func(posts *ant.Query[fixture.Post]) *ant.Query[fixture.Post] {
+			return posts.IncludeOne(
+				&fixture.Posts.User,
+				func(users *ant.Query[fixture.User]) *ant.Query[fixture.User] {
+					return includePostsAndAuthors(users, levels-1)
+				},
+			)
+		},
+	)
 }
 
 func TestDevelopmentLoggingTimeReplay(t *testing.T) {

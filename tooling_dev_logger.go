@@ -65,27 +65,33 @@ type developmentCallerKey struct{}
 func developmentCaller() string {
 	var pcs [32]uintptr
 
-	n := runtime.Callers(2, pcs[:])
-	frames := runtime.CallersFrames(pcs[:n])
-
 	var fallback runtime.Frame
 
-	for {
-		f, more := frames.Next()
-		internal := strings.HasPrefix(f.Function, antPackage+".") ||
-			strings.HasPrefix(f.Function, antPackage+"/internal/")
+	for skip := 2; ; skip += len(pcs) {
+		n := runtime.Callers(skip, pcs[:])
+		frames := runtime.CallersFrames(pcs[:n])
 
-		if f.File != "" && !internal {
-			if fallback.File == "" {
-				fallback = f
+		for {
+			f, more := frames.Next()
+			internal := strings.HasPrefix(f.Function, antPackage+".") ||
+				strings.HasPrefix(f.Function, antPackage+"/internal/")
+
+			if f.File != "" && !internal {
+				if fallback.File == "" {
+					fallback = f
+				}
+
+				if !standardCaller(f, developmentMainModule) {
+					return callerLocation(f)
+				}
 			}
 
-			if !standardCaller(f, developmentMainModule) {
-				return callerLocation(f)
+			if !more {
+				break
 			}
 		}
 
-		if !more {
+		if n < len(pcs) {
 			return callerLocation(fallback)
 		}
 	}
