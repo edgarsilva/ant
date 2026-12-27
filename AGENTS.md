@@ -30,7 +30,7 @@ Run these, in this order, before every commit you push. They are what CI runs, a
 - `make lint` compiles every package and test. On a machine with little memory, run it as `GOFLAGS=-p=2 make lint` rather than skipping it.
 
 ```sh
-make db-up DATABASES=postgres     # start PostgreSQL in Docker (all four servers without DATABASES)
+make db-up DATABASES=postgres     # start PostgreSQL in Docker (all five without DATABASES)
 ANT_TEST_DATABASES=postgres go test ./schema ./migrate .    # packages outside ./tests that use a database
 make cover                        # coverage of the PostgreSQL and SQLite runs into coverage.txt, with a per-package table; COVER_DATABASES="sqlite mysql mariadb sqlserver" measures all five, as CI uploads to Codecov
 ```
