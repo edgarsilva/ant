@@ -63,7 +63,7 @@ make cover-modules             # coverage of the nested modules, each in its own
 make db-down                   # stop the databases and discard their data
 ```
 
-`make test` skips every database test unless `ANT_TEST_DATABASES` is set, so a green run without a database proves little. For anything that reaches SQL, run `make test-pg`. If you touch another dialect, also run `test-mysql`, `test-mariadb`, `test-sqlite` or `test-mssql` (start them with `make db-up`, or leave `DATABASES` out to start all five). CI also runs the tests against PostgreSQL under the race detector, which needs cgo, except the value probes under `tests/features/value_handling/probes`, which start no goroutines and run on a runner of their own. The tests import `pgxext`, so their queries run on pgx itself; `ANT_TEST_DATABASE_SQL=1 make test-pg` runs them on `database/sql`, as for a program that does not import it, and CI does both.
+`make test` skips every database test unless `ANT_TEST_DATABASES` is set, so a green run without a database proves little. For anything that reaches SQL, run `make test-pg`. If you touch another dialect, also run `test-mysql`, `test-mariadb`, `test-sqlite` or `test-mssql`. CI also runs the tests against PostgreSQL under the race detector, which needs cgo, except the value probes under `tests/features/value_handling/probes`, which start no goroutines and run on a runner of their own. The tests import `pgxext`, so their queries run on pgx itself; `ANT_TEST_DATABASE_SQL=1 make test-pg` runs them on `database/sql`, as for a program that does not import it, and CI does both.
 
 Database tests run in parallel, eight at a time per package (`PARALLEL=8`). Each test gets a database of its own: a temporary file on SQLite, a schema on PostgreSQL, and a database on MySQL, MariaDB and SQL Server, so their users need the right to create databases (the defaults connect as `root` and `sa`). A test that changes something the whole process shares, such as an environment variable, `slog`'s default logger, `secure.SetKeys`, `WithNaming` or `WithConvention`, calls `testdb.Serial(t)` (`fixture.Serial(t)` in `tests/features`) before it reaches the database. Go runs those first, one at a time, then the parallel ones.
 
@@ -73,6 +73,14 @@ Database tests run in parallel, eight at a time per package (`PARALLEL=8`). Each
 ANT_TEST_DATABASES=sqlite ANT_PROPERTY_RUNS=2000 ANT_PROPERTY_SEED=5000 go test ./tests/property -count=1
 go test ./dialect -run '^$' -fuzz '^FuzzBind$' -fuzztime 2m
 ```
+
+### Sharing test servers
+
+Run `make db-up` once from one checkout to start PostgreSQL, MySQL, MariaDB and SQL Server. SQLite needs no server. The [servers keep their data in memory](docs/decisions/299-test-databases-keep-their-data-in-memory.md), so stopping one discards its data.
+
+Run the test targets directly from any worktree. Compose normally uses the directory name as its project name, so `make db-up` from a second worktree can try to bind the same ports. Check `docker compose ps` in the original checkout and start any missing services there, for example `make db-up DATABASES="mariadb sqlserver"`.
+
+Run PostgreSQL migration suites one at a time against a shared database. This includes full `make test-pg` and `make test-integration` runs. `TestNoTransactionMigrationCutOff` finds the session to terminate by its running query, which can match another copy of the test. Wait for everyone to finish before running `make db-down`.
 
 ### Speed
 

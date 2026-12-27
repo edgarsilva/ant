@@ -30,12 +30,13 @@ Run these, in this order, before every commit you push. They are what CI runs, a
 - `make lint` compiles every package and test. On a machine with little memory, run it as `GOFLAGS=-p=2 make lint` rather than skipping it.
 
 ```sh
-make db-up DATABASES=postgres     # start PostgreSQL in Docker (all five without DATABASES)
+make db-up DATABASES=postgres     # start PostgreSQL in Docker (all four servers without DATABASES)
 ANT_TEST_DATABASES=postgres go test ./schema ./migrate .    # packages outside ./tests that use a database
 make cover                        # coverage of the PostgreSQL and SQLite runs into coverage.txt, with a per-package table; COVER_DATABASES="sqlite mysql mariadb sqlserver" measures all five, as CI uploads to Codecov
 ```
 
 - Default ports are in `docker-compose.yml`. On Windows hosts some may be reserved (`netsh interface ipv4 show excludedportrange protocol=tcp`); then run the server on another port and set `ANT_PG_DSN`, `ANT_MYSQL_DSN`, `ANT_MARIADB_DSN` or `ANT_MSSQL_DSN` (MySQL and MariaDB connect as `root`, with `parseTime=true`). SQLite needs nothing. If a run fails there with "Only one usage of each socket address", Windows is out of local ports, not the code wrong: run fewer packages at once (`go test -p 8`), or run the failed test again.
+- Reuse the [test servers across worktrees](CONTRIBUTING.md#sharing-test-servers). Check `docker compose ps` in the checkout that started them. Start only missing services there with `make db-up DATABASES=...`. Ask before stopping or recreating shared servers: they lose their data on stop.
 - Each test gets its own schema or database and top-level tests run in parallel. A test that changes process-wide state (`WithNaming`, `WithConvention`, `secure.SetKeys`, `slog`'s default, environment variables) calls `testdb.Serial(t)`, or `fixture.Serial(t)` in `tests/features`.
 - The race detector needs cgo: `make test TESTFLAGS=-race` with `ANT_TEST_DATABASES` set, as CI does. Without a C compiler on the host, run it in a `golang` container with `--network host`.
 - `go build` inside `tools/antfmt` leaves a binary in the tree; use `go build -o /dev/null ./...`.
