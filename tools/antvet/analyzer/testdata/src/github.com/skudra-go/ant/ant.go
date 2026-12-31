@@ -189,3 +189,41 @@ func JSONContains[V any](field *V, value any) Cond          { return Cond{} }
 func JSONHasKey[V any](field *V, key string) Cond           { return Cond{} }
 func JSONHas[V any](field *V) Cond                          { return Cond{} }
 func JSONLength[V any](field *V) Expr[int]                  { return Expr[int]{} }
+
+// What writes take: the fields of an UpdateMany, a conflict and a merge.
+func InTuples(fields []FieldRef, tuples ...[]any) Cond  { return Cond{} }
+func SetExpr[V any](field *V, value Expr[V]) Assignment { return Assignment{} }
+func Inc[V, N any](field *V, n N) Assignment            { return Assignment{} }
+func IntoExpr[V any](dst *V, value Expr[V]) Mapping     { return Mapping{} }
+
+type Conflict struct{}
+
+func OnConflict[V any](field *V) *Conflict                { return nil }
+func (c *Conflict) And(ref FieldRef) *Conflict            { return c }
+func (c *Conflict) DoNothing() *Conflict                  { return c }
+func (c *Conflict) DoUpdate(fields ...FieldRef) *Conflict { return c }
+func (c *Conflict) Set(a ...Assignment) *Conflict         { return c }
+
+type InsertOption func()
+
+func WithConflict(c *Conflict) InsertOption { return nil }
+func BatchSize(n int) InsertOption          { return nil }
+
+func (t *Table[T]) Upsert(ctx context.Context, e *T, conflict *Conflict) (bool, error) {
+	return false, nil
+}
+
+func (t *Table[T]) InsertMany(ctx context.Context, entities []*T, options ...InsertOption) (int64, error) {
+	return 0, nil
+}
+
+func (t *Table[T]) InsertFrom(ctx context.Context, rows *Projection[T], options ...InsertOption) (int64, error) {
+	return 0, nil
+}
+
+func (t *Table[T]) UpdateMany(ctx context.Context, entities []*T, fields ...FieldRef) (int64, error) {
+	return 0, nil
+}
+
+func (m *Merger[T]) WhenMatchedIf(c Cond, set ...Assignment) *Merger[T] { return m }
+func (m *Merger[T]) WhenNotMatched(insert ...Mapping) *Merger[T]        { return m }
