@@ -1,8 +1,10 @@
 package querying
 
 import (
+	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -381,7 +383,7 @@ func TestConformanceNoWaitOnALockedRow(t *testing.T) {
 }
 
 // seedNodes opens a context on two trees: node 1 with its child 2, and node 3.
-func seedNodes(t *testing.T, target testdb.Target) *fixture.NodeDB {
+func seedNodes(t *testing.T, target testdb.Target, options ...ant.Option) *fixture.NodeDB {
 	t.Helper()
 
 	ctx := t.Context()
@@ -392,7 +394,7 @@ func seedNodes(t *testing.T, target testdb.Target) *fixture.NodeDB {
 		name VARCHAR(20) NOT NULL)`)
 	require.NoError(t, err)
 
-	db, err := ant.Open[fixture.NodeDB](ctx, target.Dialect, target.DSN)
+	db, err := ant.Open[fixture.NodeDB](ctx, target.Dialect, target.DSN, options...)
 	require.NoError(t, err)
 	t.Cleanup(func() { db.Close() })
 
@@ -429,6 +431,22 @@ func heldNodes(t *testing.T, db *fixture.NodeDB) []int64 {
 	return held
 }
 
+// sentQueries counts the statements a context sends that return rows or write
+// them, so without those that begin and end a transaction.
+type sentQueries struct{ n int }
+
+func (s *sentQueries) Before(ctx context.Context, st *ant.Statement) (context.Context, error) {
+	switch st.SQL {
+	case "BEGIN", "COMMIT", "ROLLBACK":
+	default:
+		s.n++
+	}
+
+	return ctx, nil
+}
+
+func (*sentQueries) After(context.Context, *ant.Statement, ant.Outcome) {}
+
 // A row lock holds the rows its query reads, or the query is refused before it
 // is sent. FOR UPDATE outside a CTE or a set operation locks nothing, without an
 // error, and only PostgreSQL carries it into a derived table. A lock on the
@@ -439,10 +457,13 @@ func TestConformanceLocksHoldOrAreRefused(t *testing.T) {
 			t.Skip("no row locks on " + target.Name)
 		}
 
-		db := seedNodes(t, target)
+		sent := &sentQueries{}
+		db := seedNodes(t, target, ant.WithInterceptor(sent))
 		ctx := t.Context()
 		id := &fixture.Nodes.ID
 		children := &fixture.Nodes.Children
+		parent := &fixture.Nodes.Parent
+		two := ant.Eq(id, 2)
 
 		type query = *ant.Query[fixture.Node]
 
@@ -496,7 +517,7 @@ func TestConformanceLocksHoldOrAreRefused(t *testing.T) {
 			{
 				"RecursiveOne",
 				func(_, one query) query {
-					return one.RecursiveOne(&fixture.Nodes.Parent).ForUpdate()
+					return one.RecursiveOne(parent).ForUpdate()
 				},
 				nil,
 			},
@@ -599,6 +620,77 @@ func TestConformanceLocksHoldOrAreRefused(t *testing.T) {
 				nil,
 			},
 			{
+				"Recursive from a paged locked query",
+				func(all, one query) query {
+					return one.OrderBy(id).Limit(1).ForUpdate().Recursive(children)
+				},
+				nil,
+			},
+			{
+				"RecursiveOne from a paged locked query",
+				func(all, one query) query {
+					return all.Where(two).OrderBy(id).Limit(1).ForUpdate().RecursiveOne(parent)
+				},
+				nil,
+			},
+			{
+				"Recursive from a derived locked query",
+				func(all, one query) query {
+					return all.From(one.ForUpdate()).Recursive(children)
+				},
+				[]int64{1},
+			},
+			{
+				"From a recursive query",
+				func(all, one query) query {
+					return all.From(one.Recursive(children)).ForUpdate()
+				},
+				nil,
+			},
+			{
+				"UnionAll",
+				func(all, one query) query {
+					return one.UnionAll(all.Where(two)).ForUpdate()
+				},
+				nil,
+			},
+			{
+				"Intersect",
+				func(all, one query) query {
+					return one.Intersect(all).ForUpdate()
+				},
+				nil,
+			},
+			{
+				"Except",
+				func(all, one query) query {
+					return one.Except(all.Where(two)).ForUpdate()
+				},
+				nil,
+			},
+			{
+				"Union of a paged locked query",
+				func(all, one query) query {
+					return one.OrderBy(id).Limit(1).ForUpdate().Union(all.Where(two))
+				},
+				[]int64{1},
+			},
+			{
+				"Union with a paged locked query",
+				func(all, one query) query {
+					return one.Union(all.Where(two).OrderBy(id).Limit(1).ForUpdate())
+				},
+				[]int64{2},
+			},
+			{
+				"Union of two paged locked queries",
+				func(all, one query) query {
+					return one.OrderBy(id).Limit(1).ForUpdate().
+						Union(all.Where(two).OrderBy(id).Limit(1).ForUpdate())
+				},
+				[]int64{1, 2},
+			},
+			{
 				"a locked query in InSub",
 				func(all, one query) query {
 					return all.Where(ant.InSub(id, ant.SubOf(one.ForUpdate(), id)))
@@ -609,17 +701,22 @@ func TestConformanceLocksHoldOrAreRefused(t *testing.T) {
 			t.Run(c.name, func(t *testing.T) {
 				require.NoError(t, db.Tx(ctx, func(tx *fixture.NodeDB) error {
 					q := c.build(tx.Nodes.Query(), tx.Nodes.Where(ant.Eq(id, 1)))
+					before := sent.n
 					rows, err := q.All(ctx)
 
 					if c.held == nil {
 						require.ErrorIs(t, err, ant.ErrUnsupported)
-						require.Empty(t, ant.SQLState(err), "sent to the database")
+
+						_, _, err = q.ToSQL()
+						require.ErrorIs(t, err, ant.ErrUnsupported)
+						require.Equal(t, before, sent.n, "sent to the database")
 
 						return nil
 					}
 
 					require.NoError(t, err)
 					require.NotEmpty(t, rows)
+					require.Equal(t, before+1, sent.n)
 					require.Equal(t, c.held, heldNodes(t, db))
 
 					return nil
@@ -627,10 +724,57 @@ func TestConformanceLocksHoldOrAreRefused(t *testing.T) {
 			})
 		}
 
-		t.Run("Count takes no lock", func(t *testing.T) {
-			n, err := db.Nodes.Where(ant.Eq(id, 1)).Recursive(children).ForUpdate().Count(ctx)
+		t.Run("the paged seeds reach their trees without a lock", func(t *testing.T) {
+			one, last := db.Nodes.Where(ant.Eq(id, 1)), db.Nodes.Where(two)
+
+			down, err := one.OrderBy(id).Limit(1).Recursive(children).OrderBy(id).All(ctx)
 			require.NoError(t, err)
-			require.EqualValues(t, 2, n)
+			require.Len(t, down, 2)
+
+			up, err := last.OrderBy(id).Limit(1).RecursiveOne(parent).OrderBy(id).All(ctx)
+			require.NoError(t, err)
+			require.Len(t, up, 2)
+		})
+
+		t.Run("Update, Delete and Page refuse it too", func(t *testing.T) {
+			tree := db.Nodes.Where(ant.Eq(id, 1)).Recursive(children).ForUpdate()
+			before := sent.n
+
+			_, err := tree.Update(ctx, ant.Set(&fixture.Nodes.Name, "changed"))
+			require.ErrorIs(t, err, ant.ErrUnsupported)
+
+			_, err = tree.Delete(ctx)
+			require.ErrorIs(t, err, ant.ErrUnsupported)
+
+			_, err = tree.OrderBy(id).Page(ctx, 1, 1)
+			require.ErrorIs(t, err, ant.ErrUnsupported)
+			require.Equal(t, before, sent.n, "sent to the database")
+
+			n, err := db.Nodes.Where(ant.Ne(&fixture.Nodes.Name, "changed")).Count(ctx)
+			require.NoError(t, err)
+			require.EqualValues(t, 3, n)
+		})
+
+		// PostgreSQL refuses a lock on a count, and MySQL and MariaDB would hold
+		// the row it reads.
+		t.Run("Count takes no lock", func(t *testing.T) {
+			require.NoError(t, db.Tx(ctx, func(tx *fixture.NodeDB) error {
+				one := tx.Nodes.Where(ant.Eq(id, 1))
+
+				n, err := one.ForUpdate().Count(ctx)
+				require.NoError(t, err)
+				require.EqualValues(t, 1, n)
+
+				n, err = one.Recursive(children).ForUpdate().Count(ctx)
+				require.NoError(t, err)
+				require.EqualValues(t, 2, n)
+				require.Empty(t, heldNodes(t, db))
+
+				_, err = one.ForUpdate().Union(one).Count(ctx)
+				require.ErrorIs(t, err, ant.ErrUnsupported, "the lock is inside the query")
+
+				return nil
+			}))
 		})
 	})
 }
@@ -649,7 +793,7 @@ func TestConformanceClaimInOneStatement(t *testing.T) {
 		ctx := t.Context()
 		id := &fixture.Nodes.ID
 
-		claim := func(name string) int64 {
+		claim := func(ctx context.Context, name string) int64 {
 			free := db.Nodes.OrderBy(id).Limit(1).ForUpdate().SkipLocked()
 			n, err := db.Nodes.Where(ant.InSub(id, ant.SubOf(free, id))).
 				Update(ctx, ant.Set(&fixture.Nodes.Name, name))
@@ -662,7 +806,7 @@ func TestConformanceClaimInOneStatement(t *testing.T) {
 			return claimed.ID
 		}
 
-		require.EqualValues(t, 1, claim("first"))
+		require.EqualValues(t, 1, claim(ctx, "first"))
 
 		if target.Name != "postgres" {
 			return
@@ -671,7 +815,12 @@ func TestConformanceClaimInOneStatement(t *testing.T) {
 		require.NoError(t, db.Tx(ctx, func(tx *fixture.NodeDB) error {
 			_, err := tx.Nodes.Where(ant.Eq(id, 1)).ForUpdate().All(ctx)
 			require.NoError(t, err)
-			require.EqualValues(t, 2, claim("second"))
+
+			// Without SkipLocked the claim would wait for this transaction.
+			claiming, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+
+			require.EqualValues(t, 2, claim(claiming, "second"))
 
 			return nil
 		}))

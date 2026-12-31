@@ -32,15 +32,19 @@ Only the source of the locked SELECT counts, not where that SELECT stands. A loc
 
 `From(q.ForUpdate()).ForUpdate()` is taken on every database, since the lock inside is the same one and holds the rows.
 
-`ForUpdate().Recursive(...)` is refused on every database. PostgreSQL and MariaDB refuse it themselves, and MySQL locks what the recursive step reads. The rows it starts from are held only if that step scans the whole table, as it does with no index on the parent's column.
+`ForUpdate().Recursive(...)` is refused on every database. PostgreSQL and MariaDB refuse it themselves, and what MySQL locks depends on the plan of the recursive step. Checked on MySQL 8.4 with an index on the parent's column: on a table of 3 rows the step scanned the table and held every row, also those outside the tree. On one of 9 rows it used the index and held the child, but not the row it started from. With a limit on `q`, all three databases held only the row they started from.
 
-`q.ForUpdate().Union(other)` is refused on every database too. PostgreSQL and MariaDB return an error for it, and MySQL locks the rows of `other` in place of those of `q`. `q.Union(other.ForUpdate())` stays as it was: MySQL and MariaDB lock the rows of `other`, as it says, and PostgreSQL returns its own error.
+`From(q.ForUpdate()).Recursive(...)` stays. The lock is on `q` alone, says so, and holds `q`'s rows but not those the recursion adds.
+
+To hold a whole tree, read its keys and then lock them with `Where(In(...)).ForUpdate()`. Another transaction can add to the tree between the two, so read it again under the lock where that matters.
+
+`q.ForUpdate().Union(other)` is refused on every database too. PostgreSQL and MariaDB return an error for it, and MySQL locks the rows of `other` in place of those of `q`. With a limit, `q` becomes a derived table of its own, and its lock holds its rows on all three, so that stays. `q.Union(other.ForUpdate())` stays as it was: MySQL and MariaDB lock the rows of `other`, as it says, and PostgreSQL returns its own error.
 
 ant itself reads the first model of a `RIGHT` or `FULL` join from a derived table when the model has a filter, such as a soft delete. MySQL and MariaDB then locked the joined model's rows and not the query's own, so the lock is refused there. PostgreSQL refuses it on every such join.
 
 `Update` and `Delete` refuse the lock on such a query as `All` does. The write locks the rows it changes, but the query picks them before that without a lock, so another transaction can change them in between, which the lock was asked to prevent.
 
-`Count`, `Exists` and the aggregates leave the lock out, as before, and so does a SQLite transaction that holds the write lock (decision 167).
+`Count`, `Exists` and the aggregates leave out the lock of the query itself, as before, but not one inside it: `q.ForUpdate().Union(other).Count()` returns the error. A SQLite transaction that holds the write lock leaves it out too (decision 167).
 
 The error is `ErrUnsupported` on every database, also for the forms that none of them locks, since the database is what can't hold the rows. `ErrNotImplemented` is for what ant has yet to write.
 
