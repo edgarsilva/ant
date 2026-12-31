@@ -1533,6 +1533,10 @@ func (r *renderer) selectStmt(s *qb.Select) {
 	if s.Lock != nil {
 		r.need(RowLocks)
 
+		if r.err == nil && !r.lockable(s) {
+			r.err = errLocksNothing
+		}
+
 		if s.Lock.Mode == "SHARE" && r.s.LockInShareMode {
 			r.write(" LOCK IN SHARE MODE")
 		} else {
@@ -1560,6 +1564,33 @@ func (r *renderer) selectStmt(s *qb.Select) {
 	// of the data, which SQL Server caps at 100 unless told otherwise.
 	if s == r.top && r.unbounded {
 		r.write(" OPTION (MAXRECURSION 0)")
+	}
+}
+
+var errLocksNothing = fmt.Errorf(
+	"%w: a row lock on a CTE, set operation or derived table locks no rows: "+
+		"lock the query it reads, as in From(q.ForUpdate()), "+
+		"or read the keys and then lock with Where(ant.In(...)).ForUpdate()",
+	errs.ErrUnsupported,
+)
+
+// lockable reports whether a row lock written after s holds the rows that s
+// reads. No database carries one into a CTE, and those that carry it into a
+// derived table say so with LocksDerived. After a set operation it is not on the
+// rows of s: MySQL locks those of the last member. What raw SQL reads is unknown, so it
+// counts as a derived table that can be locked.
+func (r *renderer) lockable(s *qb.Select) bool {
+	from := s.From
+
+	switch {
+	case len(s.Sets) > 0, from.Name != "", from.Values != nil:
+		return false
+	case from.Sub != nil:
+		return r.s.LocksDerived && r.lockable(from.Sub)
+	case from.Raw != nil:
+		return r.s.LocksDerived
+	default:
+		return true
 	}
 }
 

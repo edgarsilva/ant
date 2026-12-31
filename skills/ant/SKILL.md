@@ -655,7 +655,10 @@ err := db.Tx(ctx, func(tx *AppDB) error {
 - `ForUpdate()` on a query locks the rows it reads. SQL Server returns
   `ant.ErrUnsupported`, and so does SQLite, except in a writable transaction on a
   DSN with `_txlock=immediate`, which already holds the write lock. `Count`,
-  `Exists` and the aggregates of a locked query run without the lock.
+  `Exists` and the aggregates of a locked query run without the lock. On
+  `Recursive`, `FromCTE` and set operations it is `ant.ErrUnsupported`, and on
+  `From` too except on PostgreSQL, as it would lock nothing: lock the inner query,
+  `From(q.ForUpdate())`, or read the keys, then `Where(ant.In(...)).ForUpdate()`.
 - A transaction is one connection: use it from one goroutine at a time.
 - Interceptors see the whole top-level transaction: synthetic `BEGIN`, `COMMIT`
   and `ROLLBACK` statements around its SQL, including a failed commit. Nested

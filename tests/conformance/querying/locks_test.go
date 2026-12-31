@@ -571,6 +571,13 @@ func TestConformanceLocksHoldOrAreRefused(t *testing.T) {
 				nil,
 			},
 			{
+				"Union of a locked query",
+				func(all, one query) query {
+					return one.ForUpdate().Union(all.Where(ant.Eq(id, 2)))
+				},
+				nil,
+			},
+			{
 				"a locked query in InSub",
 				func(all, one query) query {
 					return all.Where(ant.InSub(id, ant.SubOf(one.ForUpdate(), id)))

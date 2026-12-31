@@ -23,6 +23,7 @@ var syntax = dialect.Syntax{
 	IntegerDiv:              "div",
 	UpdateFrom:              true,
 	WholeStatements:         true,
+	LocksDerived:            true,
 	EStringBackslashEscapes: true,
 	NestedComments:          true,
 	UTCTimes:                true,
