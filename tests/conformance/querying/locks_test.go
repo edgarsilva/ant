@@ -564,6 +564,20 @@ func TestConformanceLocksHoldOrAreRefused(t *testing.T) {
 				[]int64{1},
 			},
 			{
+				"From a locked query, locked",
+				func(all, one query) query {
+					return all.From(one.ForUpdate()).ForUpdate()
+				},
+				[]int64{1},
+			},
+			{
+				"From a query with a weaker lock",
+				func(all, one query) query {
+					return all.From(one.ForShare()).ForUpdate()
+				},
+				derived,
+			},
+			{
 				"Union",
 				func(all, one query) query {
 					return one.Union(all.Where(ant.Eq(id, 2))).ForUpdate()
@@ -614,30 +628,126 @@ func TestConformanceLocksHoldOrAreRefused(t *testing.T) {
 	})
 }
 
-// A worker claims a job in one statement: the subquery locks the next free row
-// and passes over the ones other workers hold. On MySQL and MariaDB the UPDATE
-// itself waits for the rows it scans, whatever the subquery passes over.
-func TestConformanceClaimSkipsLockedRows(t *testing.T) {
-	testdb.ForOnly(t, []string{"postgres"}, func(t *testing.T, target testdb.Target) {
+// A worker claims a job in one statement: the subquery locks the next free row,
+// and on PostgreSQL passes over the ones other workers hold. On MySQL and
+// MariaDB the UPDATE itself waits for a held row it scans, whatever the subquery
+// passes over.
+func TestConformanceClaimInOneStatement(t *testing.T) {
+	testdb.ForEach(t, func(t *testing.T, target testdb.Target) {
+		if !fixture.Has(target, dialect.RowLocks) {
+			t.Skip("no row locks on " + target.Name)
+		}
+
 		db := seedNodes(t, target)
 		ctx := t.Context()
 		id := &fixture.Nodes.ID
 
-		require.NoError(t, db.Tx(ctx, func(tx *fixture.NodeDB) error {
-			_, err := tx.Nodes.Where(ant.Eq(id, 1)).ForUpdate().All(ctx)
-			require.NoError(t, err)
-
+		claim := func(name string) int64 {
 			free := db.Nodes.OrderBy(id).Limit(1).ForUpdate().SkipLocked()
 			n, err := db.Nodes.Where(ant.InSub(id, ant.SubOf(free, id))).
-				Update(ctx, ant.Set(&fixture.Nodes.Name, "claimed"))
+				Update(ctx, ant.Set(&fixture.Nodes.Name, name))
 			require.NoError(t, err)
 			require.EqualValues(t, 1, n)
 
+			claimed, err := db.Nodes.Where(ant.Eq(&fixture.Nodes.Name, name)).Single(ctx)
+			require.NoError(t, err)
+
+			return claimed.ID
+		}
+
+		require.EqualValues(t, 1, claim("first"))
+
+		if target.Name != "postgres" {
+			return
+		}
+
+		require.NoError(t, db.Tx(ctx, func(tx *fixture.NodeDB) error {
+			_, err := tx.Nodes.Where(ant.Eq(id, 1)).ForUpdate().All(ctx)
+			require.NoError(t, err)
+			require.EqualValues(t, 2, claim("second"))
+
 			return nil
 		}))
+	})
+}
 
-		claimed, err := db.Nodes.Where(ant.Eq(&fixture.Nodes.Name, "claimed")).Single(ctx)
+// A lock on the second side of a set operation is on that side's rows. MySQL and
+// MariaDB take it, and PostgreSQL returns an error of its own (#855).
+func TestConformanceLockOnTheSecondSideOfAUnion(t *testing.T) {
+	testdb.ForEach(t, func(t *testing.T, target testdb.Target) {
+		if !fixture.Has(target, dialect.RowLocks) {
+			t.Skip("no row locks on " + target.Name)
+		}
+
+		db := seedNodes(t, target)
+		ctx := t.Context()
+		id := &fixture.Nodes.ID
+
+		tx, err := ant.Begin(ctx, db)
 		require.NoError(t, err)
-		require.EqualValues(t, 2, claimed.ID)
+
+		defer tx.Rollback()
+
+		_, err = tx.Nodes.Where(ant.Eq(id, 1)).
+			Union(tx.Nodes.Where(ant.Eq(id, 2)).ForUpdate()).
+			All(ctx)
+
+		if target.Name == "postgres" {
+			require.Equal(t, "0A000", ant.SQLState(err), "%v", err)
+
+			return
+		}
+
+		require.NoError(t, err)
+		require.Equal(t, []int64{2}, heldNodes(t, db))
+	})
+}
+
+type lockedDoc struct {
+	ID        int64
+	DeletedAt ant.DeletedAt
+}
+
+type lockedNote struct {
+	ID    int64
+	DocID int64
+}
+
+type lockedDocDB struct {
+	ant.Context
+	Docs  ant.Table[lockedDoc]
+	Notes ant.Table[lockedNote]
+}
+
+// A RIGHT JOIN reads a model with a filter from a derived table, whose rows
+// MySQL and MariaDB left unlocked while they locked the joined ones. PostgreSQL
+// refuses a lock on the side that can be NULL (#855).
+func TestConformanceLockOnAFilteredRightJoin(t *testing.T) {
+	testdb.ForEach(t, func(t *testing.T, target testdb.Target) {
+		if !fixture.Has(target, dialect.RowLocks) {
+			t.Skip("no row locks on " + target.Name)
+		}
+
+		ctx := t.Context()
+		docs, notes := ant.Fields[lockedDoc](), ant.Fields[lockedNote]()
+
+		db, err := ant.Open[lockedDocDB](ctx, target.Dialect, target.DSN)
+		require.NoError(t, err)
+		t.Cleanup(func() { db.Close() })
+		require.NoError(t, db.EnsureCreated(ctx))
+
+		_, err = db.Docs.Query().
+			ForUpdate().
+			RightJoinOn[lockedNote](ant.EqCol(&docs.ID, &notes.DocID)).
+			Select(func(_ *lockedDoc, n *lockedNote) lockedNote { return lockedNote{ID: n.ID} }).
+			All(ctx)
+
+		if target.Name == "postgres" {
+			require.Equal(t, "0A000", ant.SQLState(err), "%v", err)
+
+			return
+		}
+
+		require.ErrorIs(t, err, ant.ErrUnsupported)
 	})
 }

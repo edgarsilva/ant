@@ -1,5 +1,5 @@
 ---
-id: 349
+id: 356
 title: "A row lock that would hold nothing is refused"
 area: queries
 status: active
@@ -11,7 +11,7 @@ code: [dialect/render.go, dialect/syntax.go, dialect/postgres/postgres.go, query
 tests: [tests/conformance/querying/locks_test.go, tests/conformance/querying/locks_sqlite_test.go, dialect/lock_test.go]
 ---
 
-# 349. A row lock that would hold nothing is refused
+# 356. A row lock that would hold nothing is refused
 
 **In short:** `ForUpdate` and `ForShare` return `ErrUnsupported` on a query whose rows the database would not lock, and a lock on a query inside another one stays.
 
@@ -28,13 +28,17 @@ tests: [tests/conformance/querying/locks_test.go, tests/conformance/querying/loc
 
 The renderer refuses the lock where this table says it holds nothing. It is the place that knows both the database and the whole statement. `Syntax.LocksDerived` says that a dialect carries the lock into a derived table, and only PostgreSQL sets it. It names the promise, so a dialect from outside ant that knows nothing of it gets the refusal.
 
-Only the source of the locked SELECT counts, not where that SELECT stands. A locked query on a table inside `From`, `FromCTE` or `InSub` holds its rows on all three databases, and a job queue claims rows that way.
+Only the source of the locked SELECT counts, not where that SELECT stands. A locked query on a table inside `From`, `FromCTE` or `InSub` holds its rows on all three databases. On PostgreSQL a job queue claims a row that way in one statement, an `Update` with `InSub` over `Limit(1).ForUpdate().SkipLocked()`. On MySQL and MariaDB that statement runs too, but the `UPDATE` scans the table and waits for a row that another worker holds, though the subquery passed over it.
+
+`From(q.ForUpdate()).ForUpdate()` is taken on every database, since the lock inside is the same one and holds the rows.
 
 `ForUpdate().Recursive(...)` is refused on every database. PostgreSQL and MariaDB refuse it themselves, and MySQL locks what the recursive step reads. The rows it starts from are held only if that step scans the whole table, as it does with no index on the parent's column.
 
-`q.ForUpdate().Union(other)` is refused on every database too. PostgreSQL and MariaDB return an error for it, and MySQL locks the rows of `other` in place of those of `q`.
+`q.ForUpdate().Union(other)` is refused on every database too. PostgreSQL and MariaDB return an error for it, and MySQL locks the rows of `other` in place of those of `q`. `q.Union(other.ForUpdate())` stays as it was: MySQL and MariaDB lock the rows of `other`, as it says, and PostgreSQL returns its own error.
 
-`Update` and `Delete` refuse the lock on such a query as `All` does. The write locks its rows itself, so the query needs none.
+ant itself reads the first model of a `RIGHT` or `FULL` join from a derived table when the model has a filter, such as a soft delete. MySQL and MariaDB then locked the joined model's rows and not the query's own, so the lock is refused there. PostgreSQL refuses it on every such join.
+
+`Update` and `Delete` refuse the lock on such a query as `All` does. The write locks the rows it changes, but the query picks them before that without a lock, so another transaction can change them in between, which the lock was asked to prevent.
 
 `Count`, `Exists` and the aggregates leave the lock out, as before, and so does a SQLite transaction that holds the write lock (decision 167).
 
