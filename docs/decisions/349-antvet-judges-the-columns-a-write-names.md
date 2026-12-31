@@ -22,7 +22,8 @@ antvet reported `ant.Set(&Posts.Views, 1)` in an update of users, and said nothi
 - A column a write names is of the model written to, wherever the write stands, so it is judged by that model alone. For a merge that is T of its `*Merger[T]`, held in a variable or not.
 - A merge's conditions, and the values it writes, may name its source, whose model `*Merger[T]` does not hold. They are not judged: only the first field of `ant.Set`, `ant.Into` and their siblings is.
 - A `*Conflict` does not say which model it is for. It is judged where it is written as an argument of `Upsert`, or of `WithConflict` in the options of `InsertMany` and `InsertFrom`.
-- `ant.InTuples` is a condition, so a subquery may name its outer query's columns in it, and it is judged where decision 83 judges the others. The list of fields is read only where it is written out.
+- `ant.InTuples` is a condition, so a subquery may name its outer query's columns in it, and it is judged where decision 83 judges the others.
+- A list written out in the call is read, spread or not and with indexes or without: `[]ant.FieldRef{ant.F(&Posts.Title)}...` names its column as plainly as `ant.F(&Posts.Title)` does. One held in a variable or returned by a function is not followed.
 
 Rejected:
 

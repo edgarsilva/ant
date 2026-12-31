@@ -1400,7 +1400,7 @@ func (c *checker) checkScope(call *ast.CallExpr, stack []ast.Node) {
 			c.judgeConflict(conflict, own)
 		}
 	case method == "InsertMany", method == "InsertFrom":
-		for _, arg := range (fields{2, 0}).of(args) {
+		for _, arg := range elements((fields{2, 0}).of(args)) {
 			option, ok := ast.Unparen(arg).(*ast.CallExpr)
 			if !ok || !isAntCall(pass, option, "WithConflict") {
 				continue
@@ -1413,12 +1413,12 @@ func (c *checker) checkScope(call *ast.CallExpr, stack []ast.Node) {
 	}
 }
 
-// judgeWritten reports the columns among args, as ant.Set, ant.F and ant.Into
-// name them, that are of a model other than own. The first field each takes is
-// the column written. An ant.F says nothing of what it is for, so its report
-// names the method that takes it.
+// judgeWritten reports the columns among args, or in lists written out there, as
+// ant.Set, ant.F and ant.Into name them, that are of a model other than own. The
+// first field each takes is the column written. An ant.F says nothing of what it
+// is for, so its report names the method that takes it.
 func (c *checker) judgeWritten(args []ast.Expr, own []types.Type, method string) {
-	for _, arg := range args {
+	for _, arg := range elements(args) {
 		call, ok := ast.Unparen(arg).(*ast.CallExpr)
 		if !ok {
 			continue
@@ -1468,22 +1468,39 @@ func (c *checker) judgeConflict(conflict ast.Expr, own []types.Type) {
 	}
 }
 
-// listed returns the field pointers of the ant.F calls written out in lists, the
-// []ant.FieldRef literals among args.
-func (c *checker) listed(args []ast.Expr) []ast.Expr {
+// elements returns args, with the values of each list written out in the call,
+// as []ant.FieldRef{ant.F(&Users.Age)} is, in place of the list.
+func elements(args []ast.Expr) []ast.Expr {
 	var out []ast.Expr
 
 	for _, arg := range args {
 		list, ok := ast.Unparen(arg).(*ast.CompositeLit)
 		if !ok {
+			out = append(out, arg)
+
 			continue
 		}
 
 		for _, element := range list.Elts {
-			if call, ok := ast.Unparen(element).(*ast.CallExpr); ok &&
-				isAntCall(c.pass, call, "F") {
-				out = append(out, first.of(call.Args)...)
+			if pair, ok := element.(*ast.KeyValueExpr); ok {
+				element = pair.Value
 			}
+
+			out = append(out, element)
+		}
+	}
+
+	return out
+}
+
+// listed returns the field pointers of the ant.F calls among args, or in the
+// lists written out there.
+func (c *checker) listed(args []ast.Expr) []ast.Expr {
+	var out []ast.Expr
+
+	for _, arg := range elements(args) {
+		if call, ok := ast.Unparen(arg).(*ast.CallExpr); ok && isAntCall(c.pass, call, "F") {
+			out = append(out, first.of(call.Args)...)
 		}
 	}
 
