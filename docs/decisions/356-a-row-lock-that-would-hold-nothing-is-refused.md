@@ -42,6 +42,10 @@ ant itself reads the first model of a `RIGHT` or `FULL` join from a derived tabl
 
 `Count`, `Exists` and the aggregates leave the lock out, as before, and so does a SQLite transaction that holds the write lock (decision 167).
 
+The error is `ErrUnsupported` on every database, also for the forms that none of them locks, since the database is what can't hold the rows. `ErrNotImplemented` is for what ant has yet to write.
+
+On SQLite only a lock on the outermost query is left out in a transaction that holds the write lock. One inside `From`, `FromCTE` or `InSub` is still `ErrUnsupported` there, as before.
+
 What raw SQL reads is unknown. `FromRaw` is treated as a derived table, so PostgreSQL still locks what it can there.
 
 ## Rejected
