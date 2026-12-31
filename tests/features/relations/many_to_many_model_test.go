@@ -7,6 +7,7 @@ import (
 
 	"github.com/skudra-go/ant"
 	"github.com/skudra-go/ant/internal/testdb"
+	"github.com/skudra-go/ant/schema"
 	"github.com/skudra-go/ant/tests/features/fixture"
 )
 
@@ -89,5 +90,102 @@ func TestManyToManyThroughAModel(t *testing.T) {
 
 			require.Equal(t, 1, count(t))
 		})
+	})
+}
+
+// The foreign keys of a join table take options where the table is a model: each
+// has a relation of its own, which says what the option applies to (#856).
+type LabelledDocument struct {
+	ID     int64
+	Labels []DocumentLabel
+}
+
+func (LabelledDocument) Configure(b *ant.ModelBuilder[LabelledDocument]) {
+	b.ManyToMany(&LabelledDocuments.Labels).
+		Through("document_labelings").
+		PivotColumns("document_id", "label_id")
+}
+
+type DocumentLabel struct {
+	ID   int64
+	Name string
+}
+
+type DocumentLabeling struct {
+	DocumentID int64
+	Document   *LabelledDocument
+	LabelID    int64
+	Label      *DocumentLabel
+}
+
+func (DocumentLabeling) Configure(b *ant.ModelBuilder[DocumentLabeling]) {
+	b.CompositeKey(ant.F(&DocumentLabelings.DocumentID), ant.F(&DocumentLabelings.LabelID))
+	b.BelongsTo(&DocumentLabelings.Document).OnDelete(ant.Cascade)
+
+	b.BelongsTo(&DocumentLabelings.Label).
+		OnDelete(ant.Restrict).
+		ConstraintName("fk_document_labels_label").
+		NoIndex()
+}
+
+type LabelDB struct {
+	ant.Context
+	Documents ant.Table[LabelledDocument]
+	Labels    ant.Table[DocumentLabel]
+	Labelings ant.Table[DocumentLabeling]
+}
+
+var (
+	LabelledDocuments = ant.Fields[LabelledDocument]()
+	DocumentLabels    = ant.Fields[DocumentLabel]()
+	DocumentLabelings = ant.Fields[DocumentLabeling]()
+)
+
+func TestManyToManyForeignKeyOptions(t *testing.T) {
+	fixture.Each(t, func(t *testing.T, target testdb.Target) {
+		built, err := ant.SchemaOf[LabelDB](target.Dialect)
+		require.NoError(t, err)
+
+		table := built.Table(schema.Ref{Name: "document_labelings"})
+		require.NotNil(t, table)
+		require.Empty(t, table.Indexes, "NoIndex leaves out the one on label_id")
+
+		names := make([]string, 0, len(table.ForeignKeys))
+
+		for _, key := range table.ForeignKeys {
+			names = append(names, key.Name)
+		}
+
+		require.ElementsMatch(
+			t,
+			[]string{"document_labelings_document_id_fkey", "fk_document_labels_label"},
+			names,
+		)
+
+		db := fixture.Open[LabelDB](t, target)
+		ctx := t.Context()
+		require.NoError(t, db.EnsureCreated(ctx))
+
+		document, label := &LabelledDocument{}, &DocumentLabel{Name: "urgent"}
+		require.NoError(t, db.Documents.Insert(ctx, document))
+		require.NoError(t, db.Labels.Insert(ctx, label))
+		require.NoError(t, ant.Link(ctx, db, document, &LabelledDocuments.Labels, label))
+
+		_, err = db.Labels.Where(ant.Eq(&DocumentLabels.ID, label.ID)).Delete(ctx)
+		require.Error(t, err)
+
+		labels, err := db.Labels.Count(ctx)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, labels, "a label in use stays")
+
+		_, err = db.Documents.Where(ant.Eq(&LabelledDocuments.ID, document.ID)).Delete(ctx)
+		require.NoError(t, err)
+
+		links, err := db.Labelings.Count(ctx)
+		require.NoError(t, err)
+		require.Zero(t, links, "a document takes its links with it")
+
+		_, err = db.Labels.Where(ant.Eq(&DocumentLabels.ID, label.ID)).Delete(ctx)
+		require.NoError(t, err, "and then the label can go")
 	})
 }

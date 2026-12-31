@@ -108,9 +108,58 @@ func (Person) Configure(b *ant.ModelBuilder[Person]) {
 	b.ManyToMany(&Persons.Friends).Through("friendships")
 }
 
+// A join table has two foreign keys, so an option for one of them doesn't say
+// which (#856).
+type Playlist struct {
+	ID    int64
+	Songs []Song
+}
+
+func (Playlist) Configure(b *ant.ModelBuilder[Playlist]) {
+	b.ManyToMany(&Playlists.Songs).
+		Through("playlist_songs").
+		OnDelete(ant.Restrict).
+		OnUpdate(ant.Cascade).
+		ConstraintName("playlist_songs_fk").
+		NoForeignKey().
+		NoIndex()
+}
+
+// Mixtape asks for the action that is a relation's default, which a join table's
+// is not.
+type Mixtape struct {
+	ID    int64
+	Songs []Song
+}
+
+func (Mixtape) Configure(b *ant.ModelBuilder[Mixtape]) {
+	b.ManyToMany(&Mixtapes.Songs).Through("mixtape_songs").OnDelete(ant.NoAction)
+}
+
+type Song struct{ ID int64 }
+
+// Album's join table is a model, whose own relations take the options.
+type Album struct {
+	ID    int64
+	Songs []Song
+}
+
+func (Album) Configure(b *ant.ModelBuilder[Album]) {
+	b.ManyToMany(&Albums.Songs).Through("tracks").NoIndex()
+}
+
+type Track struct {
+	ID      int64
+	AlbumID int64
+	SongID  int64
+}
+
 var (
-	Groups  = ant.Fields[Group]()
-	Persons = ant.Fields[Person]()
+	Groups    = ant.Fields[Group]()
+	Persons   = ant.Fields[Person]()
+	Playlists = ant.Fields[Playlist]()
+	Mixtapes  = ant.Fields[Mixtape]()
+	Albums    = ant.Fields[Album]()
 )
 
 func open[DB any](t *testing.T) error {
@@ -253,6 +302,48 @@ func TestMisreadModelsAreRefused(t *testing.T) {
 			}],
 			ant.ErrBadSchema,
 			"Person.Friends uses person_id for both sides of its join table",
+		},
+		{
+			"a many-to-many with options of a foreign key",
+			open[struct {
+				ant.Context
+				T ant.Table[Playlist]
+			}],
+			ant.ErrBadSchema,
+			"Playlist.Songs is many-to-many and can't take " +
+				"OnDelete, OnUpdate, ConstraintName, NoForeignKey, NoIndex",
+		},
+		{
+			"a many-to-many whose links should not go with a delete",
+			open[struct {
+				ant.Context
+				T ant.Table[Mixtape]
+			}],
+			ant.ErrBadSchema,
+			"Mixtape.Songs is many-to-many and can't take OnDelete",
+		},
+		{
+			"the same, when a schema is built for migrations",
+			func(*testing.T) error {
+				_, err := ant.SchemaOf[struct {
+					ant.Context
+					T ant.Table[Mixtape]
+				}](postgres.Dialect)
+
+				return err
+			},
+			ant.ErrBadSchema,
+			"Mixtape.Songs is many-to-many and can't take OnDelete",
+		},
+		{
+			"the same, when the join table is a model",
+			open[struct {
+				ant.Context
+				T ant.Table[Album]
+				J ant.Table[Track]
+			}],
+			ant.ErrBadSchema,
+			"Album.Songs is many-to-many and can't take NoIndex",
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
