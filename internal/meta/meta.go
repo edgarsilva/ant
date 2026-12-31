@@ -652,6 +652,9 @@ type Relation struct {
 	ConstraintName string
 	NoForeignKey   bool
 	NoIndex        bool
+	// KeyOptions names the options configuration gave the foreign key. The values
+	// above don't tell: NoAction is the zero Action.
+	KeyOptions []string
 
 	// Scope holds conditions on the target that every use of the relation applies.
 	Scope []qb.Cond
@@ -840,6 +843,17 @@ func (r *Relation) resolve() (Link, error) {
 				r.Owner.Type.Name(),
 				r.Name,
 				p.Local,
+			)
+		case len(r.KeyOptions) > 0:
+			return Link{}, fmt.Errorf(
+				"%w: %s.%s is many-to-many and can't take %s: its join table %s has two foreign "+
+					"keys; make the join table a model with a BelongsTo to each side, and "+
+					"set the options there",
+				errs.ErrBadSchema,
+				r.Owner.Type.Name(),
+				r.Name,
+				strings.Join(r.KeyOptions, ", "),
+				p.Table.Name,
 			)
 		}
 
