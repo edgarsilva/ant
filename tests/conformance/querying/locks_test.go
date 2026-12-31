@@ -571,6 +571,13 @@ func TestConformanceLocksHoldOrAreRefused(t *testing.T) {
 				[]int64{1},
 			},
 			{
+				"From twice a locked query, locked",
+				func(all, one query) query {
+					return all.From(all.From(one.ForUpdate())).ForUpdate()
+				},
+				derived,
+			},
+			{
 				"From a query with a weaker lock",
 				func(all, one query) query {
 					return all.From(one.ForShare()).ForUpdate()

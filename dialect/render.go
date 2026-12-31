@@ -1533,7 +1533,7 @@ func (r *renderer) selectStmt(s *qb.Select) {
 	if s.Lock != nil {
 		r.need(RowLocks)
 
-		if r.err == nil && !r.lockable(s) {
+		if r.err == nil && !r.lockable(s, *s.Lock) {
 			r.err = errLocksNothing
 		}
 
@@ -1574,22 +1574,21 @@ var errLocksNothing = fmt.Errorf(
 	errs.ErrUnsupported,
 )
 
-// lockable reports whether a row lock written after s holds the rows that s
-// reads. No database carries one into a CTE, and those that carry it into a
+// lockable reports whether lock, written after s, holds the rows that s reads. No database carries one into a CTE, and those that carry it into a
 // derived table say so with LocksDerived. On the others the derived table can
 // hold the same lock itself. After a set operation the lock is not on the rows
 // of s: MySQL locks those of the last member. What raw SQL reads is unknown, so
 // it counts as a derived table that can be locked.
-func (r *renderer) lockable(s *qb.Select) bool {
+func (r *renderer) lockable(s *qb.Select, lock qb.Lock) bool {
 	from := s.From
 
 	switch {
 	case len(s.Sets) > 0, from.Name != "", from.Values != nil:
 		return false
 	case from.Sub != nil:
-		held := from.Sub.Lock != nil && *from.Sub.Lock == *s.Lock
+		held := from.Sub.Lock != nil && *from.Sub.Lock == lock
 
-		return (held || r.s.LocksDerived) && r.lockable(from.Sub)
+		return (held || r.s.LocksDerived) && r.lockable(from.Sub, lock)
 	case from.Raw != nil:
 		return r.s.LocksDerived
 	default:
