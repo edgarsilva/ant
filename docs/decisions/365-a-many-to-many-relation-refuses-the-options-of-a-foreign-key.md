@@ -8,7 +8,7 @@ issues: [856]
 related: [44, 125, 182, 238]
 changed_by: []
 code: [model_config.go, internal/meta/meta.go]
-tests: [tests/features/model_definition/refused_test.go, tests/features/relations/many_to_many_model_test.go]
+tests: [tests/features/model_definition/refused_test.go, tests/features/relations/many_to_many_model_test.go, tests/conformance/model_definition/refused_test.go]
 ---
 
 # 365. A many-to-many relation refuses the options of a foreign key
@@ -24,6 +24,8 @@ The five options are methods of every relation, so they compiled on a `ManyToMan
 `Open`, `SchemaOf` and every use of the relation return `ErrBadSchema`, which names the relation and each option it was given. It holds for a join table that is a model too: there the model's own relations describe the keys, and the options on the `ManyToMany` were as silent.
 
 The builder records which options were called, because their values don't tell: `NoAction` is the zero `Action`, and a relation that asked for it got `CASCADE`.
+
+A model that configures another model's relation is `ErrWrongModel`, and its options no longer reach that relation: they would make the other model, which is right, fail for the rest of the process.
 
 A model that carries such an option stops opening, one with `OnDelete(ant.Cascade)` too, which has the keys it asked for. Letting that one value through would make the option look supported. Taking the option out gives the schema the model has today, and a model of the join table gives any other.
 

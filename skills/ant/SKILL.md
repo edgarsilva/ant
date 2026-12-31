@@ -269,10 +269,11 @@ one sets `.ForeignKey`, because both would be guessed onto one key. `Open` rejec
 a relation between a plain integer key and a plain text key. A relation is not
 a column, so it can't go in `Where` or `OrderBy`.
 
-A `ManyToMany` join table has two foreign keys, and both cascade. `OnDelete`,
-`OnUpdate`, `ConstraintName`, `NoForeignKey` and `NoIndex` on the relation are
-`ErrBadSchema`: make the join table a model, with a `BelongsTo` to each side that
-sets them, and keep `Through` with its table name.
+The join table ant makes for a `ManyToMany` has two foreign keys, both
+`ON DELETE CASCADE`. `OnDelete`, `OnUpdate`, `ConstraintName`, `NoForeignKey` and
+`NoIndex` on the relation are `ErrBadSchema`, `OnDelete(ant.Cascade)` too. To set
+them, make the join table a model with a `BelongsTo` to each side, and keep
+`Through` with its table name: its keys then do what those relations say.
 
 For a self-reference, use `HasOne(...).ForeignKey(...)` when the key is on the
 related row. Use `BelongsTo(...).ForeignKey(...)` when the key is on the owner

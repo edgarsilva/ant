@@ -772,9 +772,10 @@ func (b *ModelBuilder[E]) HasOne[R any](
 // user_id and role_id. For extra columns on the join table, model it instead and
 // use two one-to-many relations.
 //
-// Its two foreign keys cascade. OnDelete, OnUpdate, ConstraintName, NoForeignKey
-// and NoIndex would not say which key they are for, so they are ErrBadSchema: make
-// the join table a model, and set them on its BelongsTo relations.
+// The two foreign keys of a join table that migrations make are ON DELETE CASCADE.
+// OnDelete, OnUpdate, ConstraintName, NoForeignKey and NoIndex would not say which
+// key they are for, so they are ErrBadSchema: make the join table a model, whose own
+// BelongsTo relations set them for each key.
 func (b *ModelBuilder[E]) ManyToMany[R any](rel *[]R) *RelationBuilder {
 	out := configureRelation(b, rel)
 	if out.relation != nil {
@@ -804,6 +805,8 @@ func configureRelation[E, V any](b *ModelBuilder[E], rel *V) *RelationBuilder {
 
 	if r.Owner != b.model {
 		b.fail(wrongRelation(r, b.model))
+
+		return &RelationBuilder{fail: func(error) {}}
 	}
 
 	return &RelationBuilder{relation: r, fail: b.fail[struct{}]}

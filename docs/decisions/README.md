@@ -822,6 +822,7 @@ Before changing a file, read the decisions about it.
 | `tests/conformance/model_definition/embedded_test.go` | [185](185-an-unexported-embedded-struct-promotes-its-exported-fields.md) |
 | `tests/conformance/model_definition/mixins_test.go` | [361](361-hooks-of-several-embedded-structs-each-run.md) |
 | `tests/conformance/model_definition/plain_values_test.go` | [152](152-open-refuses-values-the-driver-cannot-take.md) |
+| `tests/conformance/model_definition/refused_test.go` | [365](365-a-many-to-many-relation-refuses-the-options-of-a-foreign-key.md) |
 | `tests/conformance/performance/chunk_test.go` | [142](142-chunk-lets-go-of-a-group-that-has-nothing-to-save.md) |
 | `tests/conformance/performance/cursor_value_test.go` | [294](294-a-cursor-holds-a-value-in-a-form-that-gives-it-back.md) |
 | `tests/conformance/performance/keyset_plan_test.go` | [275](275-a-cursor-bounds-its-first-column.md) |
