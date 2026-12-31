@@ -90,3 +90,48 @@ func openWrites[T any](ctx context.Context, table *ant.Table[T], posts *ant.Tabl
 	table.Upsert(ctx, e, ant.OnConflict(&P.ID))
 	ant.Merge(table, posts.Where()).WhenMatched(ant.Set(&P.UserID, 1))
 }
+
+// A list written out in the call is read whether it is passed as it is or
+// spread, and with indexes or without. One held in a variable, or returned by a
+// function, is not followed.
+func lists(
+	ctx context.Context,
+	users *ant.Table[User],
+	posts *ant.Table[Post],
+	u *User,
+	rows []*User,
+) {
+	on := ant.EqCol(&U.ID, &P.UserID)
+	fromPosts := ant.Project[User](posts.Where())
+	options := []ant.InsertOption{ant.WithConflict(ant.OnConflict(&P.ID))}
+
+	users.UpdateMany(ctx, rows, []ant.FieldRef{ant.F(&U.Name), 1: ant.F(&U.Age)}...)
+	users.UpdateMany(ctx, rows, postFields()...)
+	users.Upsert(ctx, u, ant.OnConflict(&U.ID).DoUpdate(postFields()...))
+	users.InsertMany(ctx, rows, options...)
+	users.InsertMany(ctx, rows, []ant.InsertOption{ant.WithConflict(ant.OnConflict(&U.ID))}...)
+	ant.Merge(users, posts.Where(), on).
+		WhenMatchedIf(ant.Gt(&P.UserID, 1), []ant.Assignment{ant.SetExpr(&U.ID, ant.Col(&P.UserID))}...).
+		WhenNotMatched([]ant.Mapping{ant.Into(&U.ID, &P.UserID)}...)
+	users.Where(ant.InTuples([]ant.FieldRef{0: ant.F(&U.ID)}, []any{1})).All(ctx)
+	users.Where(ant.Exists(posts.Where(ant.InTuples([]ant.FieldRef{0: ant.F(&U.ID)}, []any{1})))).All(ctx)
+	users.Where(ant.InTuples([]ant.FieldRef{0: ant.F(&P.ID)}, []any{"x"}))
+
+	users.UpdateMany(ctx, rows, []ant.FieldRef{ant.F(&P.UserID)}...)                                                       // want `UpdateMany on a field of Post in a query of User`
+	users.UpdateMany(ctx, rows, []ant.FieldRef{ant.F(&U.Name), ant.F(&P.UserID)}...)                                       // want `UpdateMany on a field of Post in a query of User`
+	users.UpdateMany(ctx, rows, ([]ant.FieldRef{0: (ant.F(&P.UserID))})...)                                                // want `UpdateMany on a field of Post in a query of User`
+	(*ant.Table[User]).UpdateMany(users, ctx, rows, []ant.FieldRef{ant.F(&P.UserID)}...)                                   // want `UpdateMany on a field of Post in a query of User`
+	users.Where().Update(ctx, []ant.Assignment{ant.Set(&P.UserID, 1)}...)                                                  // want `ant.Set on a field of Post in a query of User`
+	users.Upsert(ctx, u, ant.OnConflict(&U.ID).DoUpdate([]ant.FieldRef{ant.F(&P.UserID)}...))                              // want `DoUpdate on a field of Post in a query of User`
+	users.Upsert(ctx, u, ant.OnConflict(&U.ID).Set([]ant.Assignment{ant.Set(&P.UserID, 1)}...))                            // want `ant.Set on a field of Post in a query of User`
+	users.InsertMany(ctx, rows, []ant.InsertOption{ant.BatchSize(10), ant.WithConflict(ant.OnConflict(&P.ID))}...)         // want `ant.OnConflict on a field of Post in a query of User`
+	users.InsertFrom(ctx, fromPosts, []ant.InsertOption{ant.BatchSize(10), 1: ant.WithConflict(ant.OnConflict(&P.ID))}...) // want `ant.OnConflict on a field of Post in a query of User`
+	ant.Merge(users, posts.Where(), on).WhenMatched([]ant.Assignment{ant.Set(&P.UserID, 1)}...)                            // want `ant.Set on a field of Post in a query of User`
+	ant.Merge(users, posts.Where(), on).WhenMatchedIf(ant.Gt(&P.UserID, 1), []ant.Assignment{ant.Set(&P.UserID, 1)}...)    // want `ant.Set on a field of Post in a query of User`
+	ant.Merge(users, posts.Where(), on).WhenNotMatched([]ant.Mapping{ant.Into(&P.UserID, &U.ID)}...)                       // want `ant.Into on a field of Post in a query of User`
+	ant.Merge(users, posts.Where(), on).WhenNotMatched([]ant.Mapping{ant.IntoExpr(&P.UserID, ant.Col(&U.ID))}...)          // want `ant.IntoExpr on a field of Post in a query of User`
+	users.Where(ant.InTuples([]ant.FieldRef{0: ant.F(&P.ID)}, []any{"x"})).All(ctx)                                        // want `condition on Post in a query of User`
+	users.Where(ant.Not(ant.InTuples([]ant.FieldRef{ant.F(&U.ID), 1: ant.F(&P.ID)}, []any{1, "x"}))).All(ctx)              // want `condition on Post in a query of User`
+}
+
+func postFields() []ant.FieldRef { return []ant.FieldRef{ant.F(&P.UserID)} }
