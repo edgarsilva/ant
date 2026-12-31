@@ -65,6 +65,7 @@ func TestBulkChanges(t *testing.T) {
 		t.Run("UpdateMany mistakes", func(t *testing.T) {
 			_, err := db.Users.UpdateMany(ctx, []*fixture.User{alice})
 			require.ErrorIs(t, err, ant.ErrNoAssignment)
+			//antvet:ignore a field of another model, on purpose: the test checks the error
 			_, err = db.Users.UpdateMany(ctx, []*fixture.User{alice}, ant.F(&Posts.Title))
 			require.ErrorIs(t, err, ant.ErrWrongModel)
 			_, err = db.Users.UpdateMany(ctx, []*fixture.User{nil}, ant.F(&Users.Age))

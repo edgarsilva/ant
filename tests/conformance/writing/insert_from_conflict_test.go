@@ -281,6 +281,7 @@ func TestConformanceInsertFromConflictColumns(t *testing.T) {
 		_, err = db.Memberships.InsertFrom(
 			ctx,
 			labelOnly,
+			//antvet:ignore a field of another model, on purpose: the test checks the error
 			ant.WithConflict(byPair.DoUpdate(ant.F(&fixture.Users.Name))),
 		)
 		require.ErrorContains(t, err, "column name", "a field of another model")

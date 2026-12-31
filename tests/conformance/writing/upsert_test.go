@@ -266,6 +266,7 @@ func TestConformanceUpsertReadsBackUnsetConflictColumns(t *testing.T) {
 					wrote, err := db.Members.Upsert(
 						ctx,
 						existing,
+						//antvet:ignore a field of another model, on purpose: the test checks the error
 						ant.OnConflict(&fixture.Users.Age).DoNothing(),
 					)
 					require.ErrorIs(t, err, ant.ErrWrongModel)
