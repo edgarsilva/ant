@@ -379,3 +379,258 @@ func TestConformanceNoWaitOnALockedRow(t *testing.T) {
 		}))
 	})
 }
+
+// seedNodes opens a context on two trees: node 1 with its child 2, and node 3.
+func seedNodes(t *testing.T, target testdb.Target) *fixture.NodeDB {
+	t.Helper()
+
+	ctx := t.Context()
+
+	_, err := target.DB.ExecContext(ctx, `CREATE TABLE conf_nodes (
+		id BIGINT PRIMARY KEY,
+		parent_id BIGINT NULL,
+		name VARCHAR(20) NOT NULL)`)
+	require.NoError(t, err)
+
+	db, err := ant.Open[fixture.NodeDB](ctx, target.Dialect, target.DSN)
+	require.NoError(t, err)
+	t.Cleanup(func() { db.Close() })
+
+	_, err = db.Nodes.InsertMany(ctx, []*fixture.Node{
+		{ID: 1, Name: "root"},
+		{ID: 2, ParentID: new(int64(1)), Name: "child"},
+		{ID: 3, Name: "other"},
+	})
+	require.NoError(t, err)
+
+	return db
+}
+
+// heldNodes returns the nodes that another transaction holds a lock on.
+func heldNodes(t *testing.T, db *fixture.NodeDB) []int64 {
+	t.Helper()
+
+	var held []int64
+
+	for _, id := range []int64{1, 2, 3} {
+		_, err := db.Nodes.Where(ant.Eq(&fixture.Nodes.ID, id)).
+			ForUpdate().
+			NoWait().
+			All(t.Context())
+		if err == nil {
+			continue
+		}
+
+		require.Equal(t, "55P03", ant.SQLState(err), "%v", err)
+
+		held = append(held, id)
+	}
+
+	return held
+}
+
+// A row lock holds the rows its query reads, or the query is refused before it
+// is sent. FOR UPDATE outside a CTE or a set operation locks nothing, without an
+// error, and only PostgreSQL carries it into a derived table. A lock on the
+// query inside holds its rows on every database (#855).
+func TestConformanceLocksHoldOrAreRefused(t *testing.T) {
+	testdb.ForEach(t, func(t *testing.T, target testdb.Target) {
+		if !fixture.Has(target, dialect.RowLocks) {
+			t.Skip("no row locks on " + target.Name)
+		}
+
+		db := seedNodes(t, target)
+		ctx := t.Context()
+		id := &fixture.Nodes.ID
+		children := &fixture.Nodes.Children
+
+		type query = *ant.Query[fixture.Node]
+
+		var derived []int64
+
+		if target.Name == "postgres" {
+			derived = []int64{1}
+		}
+
+		// held is the rows each lock must hold. With none, the query is refused.
+		for _, c := range []struct {
+			name  string
+			build func(all, one query) query
+			held  []int64
+		}{
+			{
+				"a table",
+				func(_, one query) query {
+					return one.ForUpdate()
+				},
+				[]int64{1},
+			},
+			{
+				"Recursive",
+				func(_, one query) query {
+					return one.Recursive(children).ForUpdate()
+				},
+				nil,
+			},
+			{
+				"Recursive, ForShare",
+				func(_, one query) query {
+					return one.Recursive(children).ForShare()
+				},
+				nil,
+			},
+			{
+				"Recursive, NoWait",
+				func(_, one query) query {
+					return one.Recursive(children).NoWait()
+				},
+				nil,
+			},
+			{
+				"Recursive, SkipLocked",
+				func(_, one query) query {
+					return one.Recursive(children).SkipLocked()
+				},
+				nil,
+			},
+			{
+				"RecursiveOne",
+				func(_, one query) query {
+					return one.RecursiveOne(&fixture.Nodes.Parent).ForUpdate()
+				},
+				nil,
+			},
+			{
+				"Recursive from a locked query",
+				func(_, one query) query {
+					return one.ForUpdate().Recursive(children)
+				},
+				nil,
+			},
+			{
+				"FromCTE",
+				func(all, one query) query {
+					return all.FromCTE("free", one).ForUpdate()
+				},
+				nil,
+			},
+			{
+				"FromCTE after ForUpdate",
+				func(all, one query) query {
+					return all.ForUpdate().FromCTE("free", one)
+				},
+				nil,
+			},
+			{
+				"FromCTE of a locked query",
+				func(all, one query) query {
+					return all.FromCTE("free", one.ForUpdate().SkipLocked())
+				},
+				[]int64{1},
+			},
+			{
+				"From",
+				func(all, one query) query {
+					return all.From(one).ForUpdate()
+				},
+				derived,
+			},
+			{
+				"From twice",
+				func(all, one query) query {
+					return all.From(all.From(one)).ForUpdate()
+				},
+				derived,
+			},
+			{
+				"From a paged query",
+				func(all, _ query) query {
+					return all.From(all.OrderBy(id).Limit(1)).ForUpdate()
+				},
+				derived,
+			},
+			{
+				"From a CTE",
+				func(all, one query) query {
+					return all.From(all.FromCTE("free", one)).ForUpdate()
+				},
+				nil,
+			},
+			{
+				"From a locked query",
+				func(all, one query) query {
+					return all.From(one.ForUpdate())
+				},
+				[]int64{1},
+			},
+			{
+				"Union",
+				func(all, one query) query {
+					return one.Union(all.Where(ant.Eq(id, 2))).ForUpdate()
+				},
+				nil,
+			},
+			{
+				"a locked query in InSub",
+				func(all, one query) query {
+					return all.Where(ant.InSub(id, ant.SubOf(one.ForUpdate(), id)))
+				},
+				[]int64{1},
+			},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				require.NoError(t, db.Tx(ctx, func(tx *fixture.NodeDB) error {
+					q := c.build(tx.Nodes.Query(), tx.Nodes.Where(ant.Eq(id, 1)))
+					rows, err := q.All(ctx)
+
+					if c.held == nil {
+						require.ErrorIs(t, err, ant.ErrUnsupported)
+						require.Empty(t, ant.SQLState(err), "sent to the database")
+
+						return nil
+					}
+
+					require.NoError(t, err)
+					require.NotEmpty(t, rows)
+					require.Equal(t, c.held, heldNodes(t, db))
+
+					return nil
+				}))
+			})
+		}
+
+		t.Run("Count takes no lock", func(t *testing.T) {
+			n, err := db.Nodes.Where(ant.Eq(id, 1)).Recursive(children).ForUpdate().Count(ctx)
+			require.NoError(t, err)
+			require.EqualValues(t, 2, n)
+		})
+	})
+}
+
+// A worker claims a job in one statement: the subquery locks the next free row
+// and passes over the ones other workers hold. On MySQL and MariaDB the UPDATE
+// itself waits for the rows it scans, whatever the subquery passes over.
+func TestConformanceClaimSkipsLockedRows(t *testing.T) {
+	testdb.ForOnly(t, []string{"postgres"}, func(t *testing.T, target testdb.Target) {
+		db := seedNodes(t, target)
+		ctx := t.Context()
+		id := &fixture.Nodes.ID
+
+		require.NoError(t, db.Tx(ctx, func(tx *fixture.NodeDB) error {
+			_, err := tx.Nodes.Where(ant.Eq(id, 1)).ForUpdate().All(ctx)
+			require.NoError(t, err)
+
+			free := db.Nodes.OrderBy(id).Limit(1).ForUpdate().SkipLocked()
+			n, err := db.Nodes.Where(ant.InSub(id, ant.SubOf(free, id))).
+				Update(ctx, ant.Set(&fixture.Nodes.Name, "claimed"))
+			require.NoError(t, err)
+			require.EqualValues(t, 1, n)
+
+			return nil
+		}))
+
+		claimed, err := db.Nodes.Where(ant.Eq(&fixture.Nodes.Name, "claimed")).Single(ctx)
+		require.NoError(t, err)
+		require.EqualValues(t, 2, claimed.ID)
+	})
+}

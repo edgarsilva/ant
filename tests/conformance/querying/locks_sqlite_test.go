@@ -177,3 +177,30 @@ func TestSQLiteRowLocksInImmediateTx(t *testing.T) {
 		})
 	})
 }
+
+// A transaction that holds the write lock holds every row, so a lock on a
+// derived source or a recursive query is left out there too, where a database
+// with row locks refuses it (#855).
+func TestSQLiteHeldLockOnDerivedSources(t *testing.T) {
+	testdb.ForOnly(t, []string{"sqlite"}, func(t *testing.T, target testdb.Target) {
+		db := seedNodes(t, target)
+		ctx := t.Context()
+
+		require.NoError(t, db.Tx(ctx, func(tx *fixture.NodeDB) error {
+			one := tx.Nodes.Where(ant.Eq(&fixture.Nodes.ID, 1))
+
+			for name, q := range map[string]*ant.Query[fixture.Node]{
+				"Recursive": one.Recursive(&fixture.Nodes.Children),
+				"From":      tx.Nodes.Query().From(one),
+				"FromCTE":   tx.Nodes.Query().FromCTE("free", one),
+				"Union":     one.Union(one),
+			} {
+				rows, err := q.ForUpdate().All(ctx)
+				require.NoError(t, err, name)
+				require.NotEmpty(t, rows, name)
+			}
+
+			return nil
+		}))
+	})
+}
