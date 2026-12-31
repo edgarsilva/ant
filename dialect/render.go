@@ -1574,11 +1574,12 @@ var errLocksNothing = fmt.Errorf(
 	errs.ErrUnsupported,
 )
 
-// lockable reports whether lock, written after s, holds the rows that s reads. No database carries one into a CTE, and those that carry it into a
-// derived table say so with LocksDerived. On the others the derived table can
-// hold the same lock itself. After a set operation the lock is not on the rows
-// of s: MySQL locks those of the last member. What raw SQL reads is unknown, so
-// it counts as a derived table that can be locked.
+// lockable reports whether lock, written after s, holds the rows that s reads. No
+// database carries one into a CTE, and those that carry it into a derived table
+// say so with LocksDerived. On the others the derived table can hold the same
+// lock itself. After a set operation the lock is not on the rows of s: MySQL
+// locks those of the last member. What raw SQL reads is unknown, so it counts as
+// a derived table that can be locked.
 func (r *renderer) lockable(s *qb.Select, lock qb.Lock) bool {
 	from := s.From
 
