@@ -192,9 +192,16 @@ func vips(ctx context.Context, accounts *ant.Table[Account]) ([]string, error) {
   field: `Open` refuses it. Keep a model with `time.Time`, and convert to and from the
   message in one function each way. GORM's method that names a table is not called either:
   name the table with `b.Table("...")` in `Configure`.
-- `time.Time` fields named `CreatedAt` and `UpdatedAt` are maintained by ant, on any
-  model. `ant.Base` is just `ID`, `CreatedAt` and `UpdatedAt`. A zero `UpdatedAt`,
-  as in a struct decoded from a request body, is stamped on every save.
+- `time.Time`, `ant.UnixTime` and `ant.UnixMilli` fields named `CreatedAt` and
+  `UpdatedAt` are maintained by ant unless `b.NoTimestamps()` opts out. `ant.Base`
+  is just `ID`, `CreatedAt` and `UpdatedAt`. A zero `UpdatedAt`, as in a struct
+  decoded from a request body, is stamped on every save. Before mapping an
+  existing nullable column to `time.Time`, backfill NULL timestamps and make
+  the column `NOT NULL`. `*time.Time` and `sql.Null[time.Time]` can keep legacy
+  NULLs; ant does not stamp them. To let a database default supply an unset
+  value on insert, declare it on the model, for example
+  `ant:"default=CURRENT_TIMESTAMP"`. A default on the database column alone
+  does not take effect when ant sends an explicit NULL.
 - A nullable column is a pointer or `sql.Null[T]` field. A plain field can't read
   `NULL`. Zero values are always written, never skipped.
 - Tags: `ant:"-"` (not a column), `column=name`, `unique`, `default=expr` (a zero
@@ -661,7 +668,10 @@ err := db.Tx(ctx, func(tx *AppDB) error {
 - `ForUpdate()` on a query locks the rows it reads. SQL Server returns
   `ant.ErrUnsupported`, and so does SQLite, except in a writable transaction on a
   DSN with `_txlock=immediate`, which already holds the write lock. `Count`,
-  `Exists` and the aggregates of a locked query run without the lock.
+  `Exists` and the aggregates of a locked query run without the lock. On
+  `Recursive`, `FromCTE` and set operations it is `ant.ErrUnsupported`, and on
+  `From` too except on PostgreSQL, as it would lock nothing: lock the inner query,
+  `From(q.ForUpdate())`, or read the keys, then `Where(ant.In(...)).ForUpdate()`.
 - A transaction is one connection: use it from one goroutine at a time.
 - Interceptors see the whole top-level transaction: synthetic `BEGIN`, `COMMIT`
   and `ROLLBACK` statements around its SQL, including a failed commit. Nested

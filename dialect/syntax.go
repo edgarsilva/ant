@@ -166,6 +166,10 @@ type Syntax struct {
 	NoLockOf bool
 	// TransactSavepoints uses SAVE TRANSACTION, which has no release.
 	TransactSavepoints bool
+	// LocksDerived says that a row lock on a SELECT also locks the rows of the
+	// tables that a derived table in its FROM reads. Without it, a lock there is
+	// refused, since it would hold nothing.
+	LocksDerived bool
 	// LockInShareMode writes LOCK IN SHARE MODE in place of FOR SHARE.
 	LockInShareMode bool
 	// DuplicateHoldsShare says an insert that fails on a unique key leaves its

@@ -1542,6 +1542,10 @@ func (r *renderer) selectStmt(s *qb.Select) {
 	if s.Lock != nil {
 		r.need(RowLocks)
 
+		if r.err == nil && !r.lockable(s, *s.Lock) {
+			r.err = errLocksNothing
+		}
+
 		if s.Lock.Mode == "SHARE" && r.s.LockInShareMode {
 			r.write(" LOCK IN SHARE MODE")
 		} else {
@@ -1571,6 +1575,46 @@ func (r *renderer) selectStmt(s *qb.Select) {
 		r.write(" OPTION (MAXRECURSION 0)")
 	}
 }
+
+var errLocksNothing = fmt.Errorf(
+	"%w: a row lock on a CTE, set operation or derived table does not hold the rows it reads: "+
+		"lock the query it reads, as in From(q.ForUpdate()), "+
+		"or read the keys and then lock with Where(ant.In(...)).ForUpdate()",
+	errs.ErrUnsupported,
+)
+
+// lockable reports whether lock, written after s, holds the rows that s reads. No
+// database carries one into a CTE, and those that carry it into a derived table
+// say so with LocksDerived. On the others the derived table can hold the same
+// lock itself. After a set operation the lock is not on the rows of s: MySQL
+// locks those of the last member. What raw SQL reads is unknown, so it counts as
+// a derived table that can be locked. The joined rows of a RIGHT or FULL join are
+// ones s reads in their own right, and a model with a filter is joined there as a
+// derived table.
+func (r *renderer) lockable(s *qb.Select, lock qb.Lock) bool {
+	from := s.From
+
+	for _, j := range s.Joins {
+		if (j.Kind == qb.RightJoin || j.Kind == qb.FullJoin) && j.Source.Sub != nil &&
+			!r.s.LocksDerived && !holds(j.Source.Sub, lock) {
+			return false
+		}
+	}
+
+	switch {
+	case len(s.Sets) > 0, from.Name != "", from.Values != nil:
+		return false
+	case from.Sub != nil:
+		return (holds(from.Sub, lock) || r.s.LocksDerived) && r.lockable(from.Sub, lock)
+	case from.Raw != nil:
+		return r.s.LocksDerived
+	default:
+		return true
+	}
+}
+
+// holds reports whether s takes lock itself.
+func holds(s *qb.Select, lock qb.Lock) bool { return s.Lock != nil && *s.Lock == lock }
 
 // pathColumn carries a row's path in a CTE written by paths, and onceColumn
 // numbers the rows of one key where it is read.

@@ -234,10 +234,16 @@ func (q *Query[T]) Hint(hint string) *Query[T] {
 // ForUpdate locks the selected rows until the transaction ends. The lock is on
 // the rows the query returns: Count, Exists, the aggregates, and the total of
 // Page take none, and with IncludeJoined the related rows are not locked,
-// except on MariaDB, which cannot lock one table of a join. SQLite has no row
-// locks: there it returns ErrUnsupported, except in a writable transaction on a
-// DSN with _txlock=immediate or exclusive, which holds the write lock already,
-// so the lock is left out of the SQL.
+// except on MariaDB, which cannot lock one table of a join.
+//
+// It returns ErrUnsupported where the lock would hold nothing: on Recursive,
+// FromCTE, Values and the set operations, and, except on PostgreSQL, on From and
+// FromRaw. Lock the query they read instead, as in From(q.ForUpdate()), or read
+// the keys and then lock with Where(In(...)).ForUpdate().
+//
+// SQLite has no row locks: there it returns ErrUnsupported, except in a writable
+// transaction on a DSN with _txlock=immediate or exclusive, which holds the write
+// lock already, so the lock is left out of the SQL.
 func (q *Query[T]) ForUpdate() *Query[T] { return q.locked(qb.Lock{Mode: "UPDATE"}) }
 
 // ForShare locks the selected rows against changes until the transaction ends,
@@ -746,7 +752,7 @@ func (q *untyped) fetchWith(
 			most = *limit
 		}
 
-		items, err = q.sources[0].collect(rows, most)
+		items, err = q.sources[0].collect(rows, most, q.state.models)
 	}
 
 	if err != nil {
@@ -1152,7 +1158,7 @@ func (q *Query[T]) Each(ctx context.Context) iter.Seq2[T, error] {
 		on.start()
 		defer on.stop()
 
-		stream(rows, yield)
+		stream(rows, yield, q.core.state.models)
 	}
 }
 
@@ -1569,7 +1575,7 @@ func (q *untyped) readRows(ctx context.Context, stmt qb.Statement) ([]unsafe.Poi
 			return nil, err
 		}
 
-		return q.sources[0].collect(rows, 0)
+		return q.sources[0].collect(rows, 0, q.state.models)
 	}
 
 	var out []unsafe.Pointer
@@ -1580,7 +1586,7 @@ func (q *untyped) readRows(ctx context.Context, stmt qb.Statement) ([]unsafe.Poi
 			return err
 		}
 
-		out, err = q.sources[0].collect(rows, 0)
+		out, err = q.sources[0].collect(rows, 0, q.state.models)
 
 		return err
 	})
@@ -1891,6 +1897,16 @@ func (q *untyped) follow(r *meta.Relation, link meta.Link, err error) *untyped {
 
 	if err := q.problems(); err != nil {
 		out.fail(err)
+
+		return out
+	}
+
+	if q.lock != nil {
+		out.fail(fmt.Errorf(
+			"%w: a row lock does not reach the rows that Recursive and RecursiveOne add: "+
+				"read the keys and then lock with Where(ant.In(...)).ForUpdate()",
+			ErrUnsupported,
+		))
 
 		return out
 	}
