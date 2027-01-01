@@ -213,6 +213,21 @@ func (r *remade) table(p *schema.Plan, w touched) {
 		return mentions(expr, w.columns) || mentions(expr, w.renamed)
 	}
 
+	// optional returns those of a key's columns that this plan lets hold NULL. The
+	// key itself stays as it was, so nothing else says that it takes one (#847).
+	optional := func(columns []string) []string {
+		var out []string
+
+		for _, c := range p.Changes {
+			if c, ok := c.(schema.AlterColumn); ok && c.Table == ref &&
+				!c.From.Nullable && c.To.Nullable && slices.Contains(columns, c.To.Name) {
+				out = append(out, c.To.Name)
+			}
+		}
+
+		return out
+	}
+
 	// Foreign keys first, of other tables and of this one, as they need the keys
 	// they point at.
 	for _, other := range p.From().Tables {
@@ -259,7 +274,19 @@ func (r *remade) table(p *schema.Plan, w touched) {
 		drop(schema.DropIndex{Table: ref, Index: &schema.Index{Name: now}})
 
 		if index := indexNamed(w.to, last); index != nil {
-			more = append(more, schema.CreateIndex{Table: ref, Index: plainIndex(index)})
+			made := schema.CreateIndex{Table: ref, Index: plainIndex(index)}
+
+			if index.Unique {
+				var parts []string
+
+				for _, part := range index.Parts {
+					parts = append(parts, part.Column)
+				}
+
+				made.Nullable = optional(parts)
+			}
+
+			more = append(more, made)
 		}
 	}
 
@@ -276,7 +303,10 @@ func (r *remade) table(p *schema.Plan, w touched) {
 		drop(schema.DropConstraint{Table: ref, Name: now})
 
 		if key := keyNamed(w.to.Uniques, last); key != nil {
-			more = append(more, schema.AddUnique{Table: ref, Key: key})
+			more = append(
+				more,
+				schema.AddUnique{Table: ref, Key: key, Nullable: optional(key.Columns)},
+			)
 		}
 	}
 

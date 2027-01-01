@@ -778,7 +778,15 @@ func (p *phases) createTable(t *Table) {
 	}
 
 	for _, index := range t.Indexes {
-		p.addRest = append(p.addRest, CreateIndex{Table: ref, Index: index, New: true})
+		p.addRest = append(
+			p.addRest,
+			CreateIndex{
+				Table:    ref,
+				Index:    index,
+				New:      true,
+				Nullable: t.nullableIn(index),
+			},
+		)
 	}
 }
 
@@ -1348,7 +1356,12 @@ func (p *phases) alterTable(o, t *Table, gone map[Ref]columns) {
 			p.dropRest = append(p.dropRest, DropConstraint{Table: ref, Name: k.Name})
 			p.dropsUnique(ref, k.Columns)
 		},
-		func(k *Key) { p.addRest = append(p.addRest, AddUnique{Table: ref, Key: k}) },
+		func(k *Key) {
+			p.addRest = append(
+				p.addRest,
+				AddUnique{Table: ref, Key: k, Nullable: t.Nullable(k.Columns)},
+			)
+		},
 		func(from, to string) {
 			p.objectRenames = append(
 				p.objectRenames,
@@ -1388,7 +1401,12 @@ func (p *phases) alterTable(o, t *Table, gone map[Ref]columns) {
 
 			p.dropRest = append(p.dropRest, DropIndex{Table: ref, Index: i})
 		},
-		func(i *Index) { p.addRest = append(p.addRest, CreateIndex{Table: ref, Index: i}) },
+		func(i *Index) {
+			p.addRest = append(
+				p.addRest,
+				CreateIndex{Table: ref, Index: i, Nullable: t.nullableIn(i)},
+			)
+		},
 		func(from, to string) {
 			p.objectRenames = append(p.objectRenames, RenameIndex{Table: ref, From: from, To: to})
 		},

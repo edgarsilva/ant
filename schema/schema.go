@@ -293,6 +293,34 @@ func (t *Table) Column(name string) *Column {
 	return nil
 }
 
+// Nullable returns those of the given columns that can hold NULL.
+func (t *Table) Nullable(columns []string) []string {
+	var out []string
+
+	for _, name := range columns {
+		if c := t.Column(name); c != nil && c.Nullable {
+			out = append(out, name)
+		}
+	}
+
+	return out
+}
+
+// nullableIn returns the columns of a unique index that can hold NULL.
+func (t *Table) nullableIn(i *Index) []string {
+	if !i.Unique {
+		return nil
+	}
+
+	columns := make([]string, len(i.Parts))
+
+	for n, part := range i.Parts {
+		columns[n] = part.Column
+	}
+
+	return t.Nullable(columns)
+}
+
 // Clone returns a deep copy. A nil schema clones to an empty one.
 func (s *Schema) Clone() *Schema {
 	if s == nil {

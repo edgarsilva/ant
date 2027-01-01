@@ -232,6 +232,15 @@ type LockWarner interface {
 	LockWarning(d *Dialect, c Change) string
 }
 
+// NullWarner is implemented by a DDL whose database takes NULL as a value like
+// any other in a unique key, so that only one row can leave it out, as SQL
+// Server does. It is apart from DDL so that a dialect without it still compiles.
+type NullWarner interface {
+	// NullWarning says which columns only one row can leave out once the change
+	// has run, and how to allow more, or is "".
+	NullWarning(d *Dialect, c Change) string
+}
+
 // LockTimeouter is implemented by a Runner that can limit how long a statement
 // waits for a lock. While a change waits, so does every later query of its
 // table, behind it, so up gives up rather than keep an application waiting. It
@@ -255,13 +264,19 @@ type SchemaFinder interface {
 }
 
 // Warning returns what could go wrong with a change: its own warning, and what
-// the DDL knows of the locks it takes.
+// the DDL knows of the locks it takes and of NULL in a unique key.
 func (d *Dialect) Warning(c Change) string {
 	out := c.Warning()
 
 	if w, ok := d.DDL.(LockWarner); ok {
 		if locks := w.LockWarning(d, c); locks != "" {
 			out = strings.TrimSpace(out + " " + upperFirst(locks, out == ""))
+		}
+	}
+
+	if w, ok := d.DDL.(NullWarner); ok {
+		if nulls := w.NullWarning(d, c); nulls != "" {
+			out = strings.TrimSpace(out + " " + upperFirst(nulls, out == ""))
 		}
 	}
 

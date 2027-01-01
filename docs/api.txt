@@ -1121,6 +1121,7 @@ schema: func (s *Schema) Sequence(name string) *Sequence
 schema: func (s *Schema) Sort()
 schema: func (s *Schema) Table(ref Ref) *Table
 schema: func (t *Table) Column(name string) *Column
+schema: func (t *Table) Nullable(columns []string) []string
 schema: func (t *Table) Ref() Ref
 schema: func (v *View) Ref() Ref
 schema: func Backfill(d *Dialect, p *Plan)
@@ -1184,6 +1185,7 @@ schema: type LockTimeouter
 schema: type LockWarner
 schema: type MoveTable
 schema: type Names
+schema: type NullWarner
 schema: type Online
 schema: type Part
 schema: type Partition

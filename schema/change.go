@@ -416,6 +416,9 @@ func (c DropPrimaryKey) String() string { return "drop primary key on " + c.Tabl
 type AddUnique struct {
 	Table Ref
 	Key   *Key
+	// Nullable are the key's columns that can hold NULL, for a database that
+	// takes NULL as a value like any other in a unique key (NullWarner).
+	Nullable []string
 }
 
 // String implements Change.
@@ -480,6 +483,9 @@ type CreateIndex struct {
 	Index  *Index
 	New    bool
 	Atomic bool
+	// Nullable are the columns of a unique index that can hold NULL, as in
+	// AddUnique.
+	Nullable []string
 }
 
 // String implements Change.
