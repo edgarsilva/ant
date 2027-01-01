@@ -97,3 +97,93 @@ func TestConformanceSoftDeleteMovesVersion(t *testing.T) {
 		}
 	})
 }
+
+type Folder struct {
+	ID        int64
+	ParentID  *int64
+	DeletedAt ant.DeletedAt
+	Parent    *Folder
+	Children  []Folder
+}
+
+type FolderDB struct {
+	ant.Context
+	Folders ant.Table[Folder]
+}
+
+var Folders = ant.Fields[Folder]()
+
+// The steps of a recursive query leave deleted rows out unless WithDeleted came
+// before it, so a Restore without it says so instead of restoring nothing (#901).
+func TestConformanceRestoreRecursive(t *testing.T) {
+	testdb.ForEach(t, func(t *testing.T, target testdb.Target) {
+		ctx := t.Context()
+
+		db, err := ant.Open[FolderDB](ctx, target.Dialect, target.DSN)
+		require.NoError(t, err)
+		t.Cleanup(func() { db.Close() })
+		require.NoError(t, db.EnsureCreated(ctx))
+
+		// The keys are generated: SQL Server's identity column refuses an
+		// explicit value.
+		top := &Folder{}
+		require.NoError(t, db.Folders.Insert(ctx, top))
+
+		middle := &Folder{ParentID: &top.ID}
+		require.NoError(t, db.Folders.Insert(ctx, middle))
+
+		bottom := &Folder{ParentID: &middle.ID}
+		require.NoError(t, db.Folders.Insert(ctx, bottom))
+
+		all := func() *ant.Query[Folder] {
+			return db.Folders.Where(ant.Gt(&Folders.ID, int64(0)))
+		}
+
+		deleteAll := func() {
+			t.Helper()
+
+			_, err := all().Delete(ctx)
+			require.NoError(t, err)
+		}
+
+		root := db.Folders.Where(ant.Eq(&Folders.ID, top.ID))
+		leaf := db.Folders.Where(ant.Eq(&Folders.ID, bottom.ID))
+		down := root.Recursive(&Folders.Children)
+
+		deleteAll()
+
+		for name, q := range map[string]*ant.Query[Folder]{
+			"Recursive":         down,
+			"RecursiveOne":      leaf.RecursiveOne(&Folders.Parent),
+			"Where":             down.Where(ant.Gt(&Folders.ID, top.ID)),
+			"Recursive twice":   down.Recursive(&Folders.Children),
+			"From":              all().From(down),
+			"FromCTE":           all().FromCTE("tree", down),
+			"Union":             down.Union(leaf.RecursiveOne(&Folders.Parent)),
+			"Intersect":         all().WithDeleted().Intersect(down),
+			"Except, left side": down.Except(leaf),
+		} {
+			n, err := q.Restore(ctx)
+			require.ErrorContains(t, err, "call WithDeleted before", name)
+			require.Zero(t, n, name)
+		}
+
+		// SQL Server takes no WITH inside an UPDATE, so no recursive write runs.
+		if target.Name == "sqlserver" {
+			return
+		}
+
+		for name, q := range map[string]*ant.Query[Folder]{
+			"WithDeleted before Recursive": root.WithDeleted().Recursive(&Folders.Children),
+			"From":                         all().From(root.WithDeleted().Recursive(&Folders.Children)),
+			"From with no Recursive":       all().From(all().WithDeleted()),
+			"Except, right side":           all().WithDeleted().Except(down),
+		} {
+			deleteAll()
+
+			n, err := q.Restore(ctx)
+			require.NoError(t, err, name)
+			require.EqualValues(t, 3, n, name)
+		}
+	})
+}
