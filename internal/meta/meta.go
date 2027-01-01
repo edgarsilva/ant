@@ -847,8 +847,8 @@ func (r *Relation) resolve() (Link, error) {
 		case len(r.KeyOptions) > 0:
 			return Link{}, fmt.Errorf(
 				"%w: %s.%s is many-to-many and can't take %s: its join table %s has two foreign "+
-					"keys; make the join table a model with a BelongsTo to each side, and "+
-					"set the options there",
+					"keys; make the join table a model with a Table in the context and a "+
+					"BelongsTo to each side, and set the options there",
 				errs.ErrBadSchema,
 				r.Owner.Type.Name(),
 				r.Name,

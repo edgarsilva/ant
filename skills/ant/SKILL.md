@@ -272,8 +272,9 @@ a column, so it can't go in `Where` or `OrderBy`.
 The join table ant makes for a `ManyToMany` has two foreign keys, both
 `ON DELETE CASCADE`. `OnDelete`, `OnUpdate`, `ConstraintName`, `NoForeignKey` and
 `NoIndex` on the relation are `ErrBadSchema`, `OnDelete(ant.Cascade)` too. To set
-them, make the join table a model with a `BelongsTo` to each side, and keep
-`Through` with its table name: its keys then do what those relations say.
+them, make the join table a model with an `ant.Table` in the context and a
+`BelongsTo` to each side, and keep `Through` with its table name: its keys then do
+what those relations say.
 
 For a self-reference, use `HasOne(...).ForeignKey(...)` when the key is on the
 related row. Use `BelongsTo(...).ForeignKey(...)` when the key is on the owner
