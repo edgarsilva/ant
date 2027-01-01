@@ -905,5 +905,14 @@ func TestConformanceLockOnAFilteredRightJoin(t *testing.T) {
 		}
 
 		require.ErrorIs(t, err, ant.ErrUnsupported)
+
+		// The filtered model on the joined side is a derived table as well, and
+		// its rows are the ones that are always returned.
+		_, err = db.Notes.Query().
+			ForUpdate().
+			RightJoinOn[lockedDoc](ant.EqCol(&notes.DocID, &docs.ID)).
+			Select(func(_ *lockedNote, d *lockedDoc) lockedDoc { return lockedDoc{ID: d.ID} }).
+			All(ctx)
+		require.ErrorIs(t, err, ant.ErrUnsupported)
 	})
 }

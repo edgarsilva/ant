@@ -1579,23 +1579,33 @@ var errLocksNothing = fmt.Errorf(
 // say so with LocksDerived. On the others the derived table can hold the same
 // lock itself. After a set operation the lock is not on the rows of s: MySQL
 // locks those of the last member. What raw SQL reads is unknown, so it counts as
-// a derived table that can be locked.
+// a derived table that can be locked. The joined rows of a RIGHT or FULL join are
+// ones s reads in their own right, and a model with a filter is joined there as a
+// derived table.
 func (r *renderer) lockable(s *qb.Select, lock qb.Lock) bool {
 	from := s.From
+
+	for _, j := range s.Joins {
+		if (j.Kind == qb.RightJoin || j.Kind == qb.FullJoin) && j.Source.Sub != nil &&
+			!r.s.LocksDerived && !holds(j.Source.Sub, lock) {
+			return false
+		}
+	}
 
 	switch {
 	case len(s.Sets) > 0, from.Name != "", from.Values != nil:
 		return false
 	case from.Sub != nil:
-		held := from.Sub.Lock != nil && *from.Sub.Lock == lock
-
-		return (held || r.s.LocksDerived) && r.lockable(from.Sub, lock)
+		return (holds(from.Sub, lock) || r.s.LocksDerived) && r.lockable(from.Sub, lock)
 	case from.Raw != nil:
 		return r.s.LocksDerived
 	default:
 		return true
 	}
 }
+
+// holds reports whether s takes lock itself.
+func holds(s *qb.Select, lock qb.Lock) bool { return s.Lock != nil && *s.Lock == lock }
 
 // pathColumn carries a row's path in a CTE written by paths, and onceColumn
 // numbers the rows of one key where it is read.
