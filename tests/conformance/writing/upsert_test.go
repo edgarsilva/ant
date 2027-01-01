@@ -66,6 +66,106 @@ func TestConformanceUpsert(t *testing.T) {
 	})
 }
 
+// Only the column's name goes into the statement, so a field of another model
+// wrote, or matched on, the column it shares a name with (#852).
+func TestConformanceUpsertRefusesAFieldOfAnotherModel(t *testing.T) {
+	testdb.ForEach(t, func(t *testing.T, target testdb.Target) {
+		if !fixture.Has(target, dialect.OnConflict) {
+			t.Skip("no upsert on " + target.Name)
+		}
+
+		app := fixture.OpenApp(t, target)
+		ctx := t.Context()
+
+		stored := &fixture.User{Name: "stored", Email: "same@x", Age: 1}
+		require.NoError(t, app.Users.Insert(ctx, stored))
+
+		byEmail := ant.OnConflict(&fixture.Users.Email)
+
+		conflicts := []struct {
+			name     string
+			conflict *ant.Conflict
+			field    string
+		}{
+			{"OnConflict", ant.OnConflict(&fixture.Posts.ID), "Post.Base.ID"},
+			{
+				"OnConflict, to do nothing",
+				ant.OnConflict(&fixture.Posts.ID).DoNothing(),
+				"Post.Base.ID",
+			},
+			{"And", byEmail.And(ant.F(&fixture.Wanteds.Name)), "Wanted.Name"},
+			{"DoUpdate", byEmail.DoUpdate(ant.F(&fixture.Wanteds.Name)), "Wanted.Name"},
+			{
+				"DoUpdate, after a field of the model",
+				byEmail.DoUpdate(ant.F(&fixture.Users.Age), ant.F(&fixture.Wanteds.Name)),
+				"Wanted.Name",
+			},
+			{"Set", byEmail.Set(ant.Set(&fixture.Wanteds.Name, "Apollo")), "Wanted.Name"},
+			{
+				"SetExpr",
+				byEmail.Set(ant.SetExpr(&fixture.Wanteds.Name, ant.Col(&fixture.Users.Email))),
+				"Wanted.Name",
+			},
+		}
+
+		for _, c := range conflicts {
+			writes := []struct {
+				call string
+				run  func() error
+			}{
+				{"Table.Upsert", func() error {
+					_, err := app.Users.Upsert(
+						ctx,
+						&fixture.User{Name: "new", Email: "same@x", Age: 2},
+						c.conflict,
+					)
+
+					return err
+				}},
+				{"Table.InsertMany", func() error {
+					_, err := app.Users.InsertMany(
+						ctx,
+						[]*fixture.User{{Name: "new", Email: "same@x", Age: 2}},
+						ant.WithConflict(c.conflict),
+					)
+
+					return err
+				}},
+				{"Table.InsertFrom", func() error {
+					rows := ant.Project[fixture.User](
+						ant.Values(app, fixture.Wanted{Name: "same@x", Rank: 2}),
+						ant.Into(&fixture.Users.Name, &fixture.Wanteds.Name),
+						ant.Into(&fixture.Users.Email, &fixture.Wanteds.Name),
+						ant.Into(&fixture.Users.Age, &fixture.Wanteds.Rank),
+					)
+					_, err := app.Users.InsertFrom(ctx, rows, ant.WithConflict(c.conflict))
+
+					return err
+				}},
+			}
+
+			for _, w := range writes {
+				t.Run(c.name+" in "+w.call, func(t *testing.T) {
+					err := w.run()
+					require.ErrorIs(t, err, ant.ErrWrongModel)
+
+					require.ErrorContains(
+						t,
+						err,
+						c.field+" is not a field of User, so "+w.call+" cannot use it; use a field of ant.Fields[User]()",
+					)
+
+					rows, err := app.Users.NoTracking().All(ctx)
+					require.NoError(t, err)
+					require.Len(t, rows, 1)
+					require.Equal(t, "stored", rows[0].Name)
+					require.Equal(t, 1, rows[0].Age)
+				})
+			}
+		}
+	})
+}
+
 // Defaulted has columns the database fills when the entity leaves them zero.
 // An upsert whose conflict is on the generated key, of an entity that has none
 // yet, inserts the row and reads it back. MySQL and MariaDB read it back by the

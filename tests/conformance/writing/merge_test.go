@@ -394,6 +394,41 @@ func TestConformanceMergeRefusals(t *testing.T) {
 						Exec(ctx)
 				},
 			},
+			// Only the column's name goes into the statement, so a field of
+			// another model wrote the column it shares a name with (#852).
+			{
+				name: "an assignment to a field of another model",
+				want: ant.ErrWrongModel,
+				text: "MergeLabel.SKU is not a field of MergeProduct, so Merger.WhenMatched cannot use it",
+				run: func() (int64, error) {
+					return ant.Merge(&db.Products, source, sameSKU).
+						//antvet:ignore a field of another model, on purpose: the test checks the error
+						WhenMatched(ant.Set(&MergeLabels.SKU, "x")).
+						Exec(ctx)
+				},
+			},
+			{
+				name: "a conditional assignment to a field of another model",
+				want: ant.ErrWrongModel,
+				text: "so Merger.WhenMatchedIf cannot use it",
+				run: func() (int64, error) {
+					return ant.Merge(&db.Products, source, sameSKU).
+						//antvet:ignore a field of another model, on purpose: the test checks the error
+						WhenMatchedIf(ant.Eq(&fixture.Wanteds.Rank, 1), rename, ant.Set(&MergeLabels.SKU, "x")).
+						Exec(ctx)
+				},
+			},
+			{
+				name: "a mapping to a field of another model",
+				want: ant.ErrWrongModel,
+				text: "MergeLabel.SKU is not a field of MergeProduct, so Merger.WhenNotMatched cannot use it",
+				run: func() (int64, error) {
+					return ant.Merge(&db.Products, ant.Values(db, fixture.Wanted{Name: "PEN-1", Rank: 1}), sameSKU).
+						//antvet:ignore a field of another model, on purpose: the test checks the error
+						WhenNotMatched(ant.Into(&MergeLabels.SKU, &fixture.Wanteds.Name)).
+						Exec(ctx)
+				},
+			},
 			{
 				name: "a mapping that is no column",
 				want: ant.ErrNotProbe,
@@ -420,6 +455,15 @@ func TestConformanceMergeRefusals(t *testing.T) {
 				old, err := db.Products.Where(ant.Eq(&MergeProducts.Status, "old")).Count(ctx)
 				require.NoError(t, err)
 				require.EqualValues(t, 2, old, "nothing changed")
+
+				same, err := db.Products.Where(ant.In(&MergeProducts.SKU, "MUG-1", "CUP-1")).
+					Count(ctx)
+				require.NoError(t, err)
+				require.EqualValues(t, 2, same, "nothing renamed")
+
+				total, err := db.Products.Count(ctx)
+				require.NoError(t, err)
+				require.EqualValues(t, 2, total, "nothing inserted")
 			})
 		}
 

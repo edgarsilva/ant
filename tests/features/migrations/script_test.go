@@ -3,6 +3,7 @@ package migrations
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -56,6 +57,66 @@ func TestIdempotentScript(t *testing.T) {
 			p.sql(must[V1DB](p, "script"))
 			require.Contains(t, p.columns("v"), "m")
 			require.Contains(t, must[V1DB](p, "up"), "Nothing to apply")
+		})
+	})
+}
+
+// A versioned migration may drop a view to change a column the view reads. The file
+// in code/ is the view's only definition, so a script runs it again after any versioned
+// migration that it applies, even unchanged, as up does.
+func TestScriptRepeatableAfterVersioned(t *testing.T) {
+	eachOf(t, guarding, func(t *testing.T, p *project) {
+		p.write("versions/0001_items.up.sql", "CREATE TABLE items (id int, name varchar(50));")
+		p.write("code/item_names.sql", p.view("item_names", "SELECT id, name FROM items"))
+
+		runScript := func() {
+			t.Helper()
+
+			d := p.migrations()
+
+			for _, statement := range d.Runner.Split(d, must[V1DB](p, "script")) {
+				p.sql(statement)
+			}
+		}
+
+		ranAt := func() time.Time {
+			t.Helper()
+
+			return scalar[time.Time](
+				p,
+				"SELECT applied_at FROM ant_migrations WHERE version = 'item_names.sql'",
+			)
+		}
+
+		runScript()
+
+		t.Run("a migration that drops the view gets it back", func(t *testing.T) {
+			p.write(
+				"versions/0002_name_length.up.sql",
+				"DROP VIEW item_names;\nALTER TABLE items ALTER COLUMN name "+
+					map[string]string{"postgres": "TYPE ", "sqlserver": ""}[p.target.Name]+
+					"varchar(100);",
+			)
+
+			runScript()
+			require.Equal(t, []string{"id", "name"}, p.columns("item_names"))
+			require.Contains(t, must[V1DB](p, "up"), "Nothing to apply")
+		})
+
+		t.Run("with nothing versioned to apply, nothing reruns", func(t *testing.T) {
+			before := ranAt()
+
+			runScript()
+			require.Equal(t, before, ranAt())
+		})
+
+		t.Run("a migration that up ran without the file counts too", func(t *testing.T) {
+			p.write("versions/0003_drop_again.up.sql", "DROP VIEW item_names;")
+			must[V1DB](p, "up", "--to", "0003")
+			require.Empty(t, p.columns("item_names"))
+
+			runScript()
+			require.Equal(t, []string{"id", "name"}, p.columns("item_names"))
 		})
 	})
 }

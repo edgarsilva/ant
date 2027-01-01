@@ -100,6 +100,10 @@ type Syntax struct {
 	// exactly), or "div" as a function of both (PostgreSQL, where the sum of a
 	// bigint is a numeric, which / divides exactly). Empty writes /.
 	IntegerDiv string
+	// FloatDiv casts the left side of a division that is not of integers to a
+	// float, for a database that keeps a whole decimal as an integer and divides
+	// two integers as integers, with the fraction cut off (SQLite).
+	FloatDiv bool
 	// CastIntegers writes a value bound in integer arithmetic as CAST(? AS
 	// SIGNED), or UNSIGNED past the largest signed one, for MySQL, which takes
 	// a bare ? beside a DECIMAL, such as a sum, as DECIMAL(65,30): the result

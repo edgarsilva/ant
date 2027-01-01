@@ -921,12 +921,18 @@ func script(
 			return "", noTransactionScript(m)
 		}
 
+		// The file runs again after a versioned migration too, as entries has it:
+		// that migration may have dropped what the file defines.
 		condition := fmt.Sprintf(
-			"NOT EXISTS (SELECT 1 FROM %s WHERE kind = %s AND version = %s AND checksum = %s)",
+			"NOT EXISTS (SELECT 1 FROM %[1]s AS ran WHERE kind = %[2]s AND version = %[3]s AND checksum = %[4]s "+
+				"AND NOT EXISTS (SELECT 1 FROM %[1]s AS later WHERE later.kind = %[5]s AND later.success = %[6]s "+
+				"AND later.applied_at > ran.applied_at))",
 			h.name(),
 			d.Literal(string(Repeatable)),
 			d.Literal(m.key()),
 			d.Literal(m.Checksum()),
+			d.Literal(string(Versioned)),
+			d.Literal(true),
 		)
 
 		clear := fmt.Sprintf(

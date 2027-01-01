@@ -18,6 +18,7 @@ import (
 // Merger builds a MERGE. Start one with Merge.
 type Merger[T any] struct {
 	table *Table[T]
+	model *meta.Model // T's, nil if the merge failed before it was known
 	stmt  qb.Merge
 	err   error
 }
@@ -46,6 +47,8 @@ func Merge[T, S any](t *Table[T], source *Query[S], on ...Cond) *Merger[T] {
 
 		return m
 	}
+
+	m.model = model
 
 	if err := source.core.problems(); err != nil {
 		m.err = err
@@ -85,7 +88,9 @@ func (m *Merger[T]) add(a qb.MergeAction) *Merger[T] {
 	return &n
 }
 
-func assignments(set []Assignment) ([]qb.Assignment, error) {
+// assignments returns what set assigns, and an error if one of them failed or
+// is to a field of another model than T.
+func (m *Merger[T]) assignments(set []Assignment) ([]qb.Assignment, error) {
 	var err error
 
 	out := make([]qb.Assignment, 0, len(set))
@@ -93,9 +98,24 @@ func assignments(set []Assignment) ([]qb.Assignment, error) {
 	for _, a := range set {
 		err = errors.Join(err, a.err)
 		out = append(out, a.node)
+
+		if a.model != nil {
+			err = errors.Join(err, m.foreign(a.model.Column(a.node.Column), a.model))
+		}
 	}
 
 	return out, err
+}
+
+// foreign returns an error if f, a column the merge writes, is not a field of T.
+// Only the column's name goes into the statement, so such a field wrote the
+// column of T's table that shares its name (#852).
+func (m *Merger[T]) foreign(f *meta.Field, owner *meta.Model) error {
+	if m.model == nil || owner == m.model {
+		return nil
+	}
+
+	return wrongField(f, owner, m.model)
 }
 
 // WhenMatched updates target rows that have a source row.
@@ -109,7 +129,7 @@ func (m *Merger[T]) WhenMatchedIf(c Cond, set ...Assignment) *Merger[T] {
 }
 
 func (m *Merger[T]) matched(c *Cond, set []Assignment) *Merger[T] {
-	nodes, err := assignments(set)
+	nodes, err := m.assignments(set)
 	action := qb.MergeAction{Matched: true, Set: nodes}
 
 	if c != nil {
@@ -159,6 +179,7 @@ func (m *Merger[T]) WhenNotMatched(insert ...Mapping) *Merger[T] {
 			continue
 		}
 
+		err = errors.Join(err, m.foreign(mapping.dst, mapping.owner))
 		action.Columns = append(action.Columns, mapping.dst.Column)
 		action.Values = append(action.Values, caseInto(mapping.dst, mapping.node))
 	}
