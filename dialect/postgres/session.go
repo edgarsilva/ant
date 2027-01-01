@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"time"
 
+	"github.com/skudra-go/ant/dialect"
 	"github.com/skudra-go/ant/schema"
 )
 
@@ -148,9 +149,26 @@ func relations(ctx context.Context, q schema.Querier, kinds string) ([]schema.Ta
 
 // IsMissingTable reports undefined_table.
 func (parts) IsMissingTable(d *schema.Dialect, err error) bool {
-	var driverError interface{ SQLState() string }
+	return dialect.StateOf(err) == "42P01"
+}
 
-	return errors.As(err, &driverError) && driverError.SQLState() == "42P01"
+// HasSchema looks the schema up in the catalog, which every user can read.
+func (parts) HasSchema(
+	ctx context.Context,
+	d *schema.Dialect,
+	q schema.Querier,
+	name string,
+) (bool, error) {
+	var found bool
+
+	err := queryRow(
+		ctx,
+		q,
+		[]any{&found},
+		"SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = "+literal(name)+")",
+	)
+
+	return found, err
 }
 
 // Database returns the name of the connected database.

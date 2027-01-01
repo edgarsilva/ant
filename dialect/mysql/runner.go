@@ -11,8 +11,7 @@ import (
 	"strings"
 	"time"
 
-	driver "github.com/go-sql-driver/mysql"
-
+	"github.com/skudra-go/ant/dialect"
 	"github.com/skudra-go/ant/schema"
 )
 
@@ -71,14 +70,9 @@ func (parts) DeferForeignKeys(
 // the failure, and gives its line.
 func (parts) Explain(d *schema.Dialect, err error) schema.Failure { return schema.Failure{} }
 
-// errNoSuchTable is the driver's number for "Table doesn't exist".
-const errNoSuchTable = 1146
-
-// IsMissingTable reports error 1146, a table that does not exist.
+// IsMissingTable reports a table that does not exist, error 1146.
 func (parts) IsMissingTable(d *schema.Dialect, err error) bool {
-	var e *driver.MySQLError
-
-	return errors.As(err, &e) && e.Number == errNoSuchTable
+	return dialect.StateOf(err) == "42P01"
 }
 
 // SessionReset is "": MySQL has no statement that undoes every setting, and a
@@ -102,6 +96,27 @@ func (parts) LockTimeout(
 			seconds,
 		),
 		"SET SESSION lock_wait_timeout = @ant_lock_wait, SESSION innodb_lock_wait_timeout = @ant_row_wait"
+}
+
+// HasSchema looks the schema up, which MySQL calls a database. It lists only
+// those the user has a right on.
+func (parts) HasSchema(
+	ctx context.Context,
+	d *schema.Dialect,
+	q schema.Querier,
+	name string,
+) (bool, error) {
+	var found bool
+
+	err := queryRow(
+		ctx,
+		q,
+		[]any{&found},
+		"SELECT EXISTS (SELECT 1 FROM information_schema.schemata WHERE schema_name = "+
+			literal(name)+")",
+	)
+
+	return found, err
 }
 
 // Database returns the database the connection uses.
