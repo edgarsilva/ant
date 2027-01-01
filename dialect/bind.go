@@ -725,7 +725,7 @@ func pointee(t reflect.Type) reflect.Type {
 func bindNamed(d Dialect, query string, named map[string]any) (string, []any, error) {
 	b := &binder{d: d}
 	esc := lexis(d)
-	used := map[string]string{}
+	used := map[use]string{}
 
 	for i := 0; i < len(query); {
 		if end := skipQuoted(query, i, esc); end > i {
@@ -750,24 +750,37 @@ func bindNamed(d Dialect, query string, named map[string]any) (string, []any, er
 
 		i += len(name) + 1
 
+		values, list := b.values(value, query[i:])
+		as := use{name: name, list: list}
+
 		// A numbered placeholder can be written again for the same value, but
 		// each ? takes its own, so the value is bound again at each use.
-		if text, seen := used[name]; seen && numbered(d) {
+		if text, seen := used[as]; seen && numbered(d) {
 			b.out.WriteString(text)
 
 			continue
 		}
 
-		used[name] = b.value(value, query[i:])
+		used[as] = b.write(values)
 	}
 
 	for name := range named {
-		if _, ok := used[name]; !ok {
+		_, value := used[use{name: name}]
+		_, list := used[use{name: name, list: true}]
+
+		if !value && !list {
 			return "", nil, fmt.Errorf("ant: raw query does not use argument %q", name)
 		}
 	}
 
 	return b.out.String(), b.args, nil
+}
+
+// use is how a query uses a named argument: as one value, or as the list of an
+// IN. A slice is bound apart for each, as one array and as its elements.
+type use struct {
+	name string
+	list bool
 }
 
 // numbered reports whether d's placeholders name their position, as $1 and @p1
@@ -794,7 +807,9 @@ func bindMarks(d Dialect, query string, args []any) (string, []any, error) {
 		}
 
 		i++
-		b.value(args[0], query[i:])
+		values, _ := b.values(args[0], query[i:])
+		b.write(values)
+
 		args = args[1:]
 	}
 
@@ -851,15 +866,18 @@ type binder struct {
 	args []any
 }
 
-// value writes the placeholders for v, given the query text after it, and
-// returns what it wrote.
-func (b *binder) value(v any, rest string) string {
-	values := []any{v}
-
-	if list, ok := expandable(v); ok && insideIn(b.out.String(), rest) {
-		values = list
+// values returns what v is bound as, given the query text after it: its elements
+// if it is a list inside IN, which list reports, and v itself otherwise.
+func (b *binder) values(v any, rest string) (values []any, list bool) {
+	if values, ok := expandable(v); ok && insideIn(b.out.String(), rest) {
+		return values, true
 	}
 
+	return []any{v}, false
+}
+
+// write writes the placeholders for values, and returns what it wrote.
+func (b *binder) write(values []any) string {
 	if len(values) == 0 {
 		b.out.WriteString("NULL")
 

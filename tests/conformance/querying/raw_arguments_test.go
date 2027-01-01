@@ -83,3 +83,36 @@ func TestRawArgumentEscapesPerDialect(t *testing.T) {
 		require.Equal(t, int64(3), n)
 	})
 }
+
+// A named list is written out inside IN and is one array anywhere else, in
+// whichever order a query uses the two. With an empty list, the array of a query
+// that had it in IN first was a NULL, which left rows out with no error.
+func TestRawListInsideAndOutsideIn(t *testing.T) {
+	testdb.ForEach(t, func(t *testing.T, target testdb.Target) {
+		if target.Name != "postgres" {
+			t.Skip("only on postgres: the other drivers take no slice as one value")
+		}
+
+		app := fixture.OpenAndSeed(t, target) // alice 30, bob 25, carol 35
+		everyone := []string{"alice", "bob", "carol"}
+
+		for _, query := range []string{
+			"SELECT name FROM users WHERE age IN (@ages) OR cardinality(@ages::int[]) = 0 ORDER BY name",
+			"SELECT name FROM users WHERE cardinality(@ages::int[]) = 0 OR age IN (@ages) ORDER BY name",
+		} {
+			for _, c := range []struct {
+				ages []int
+				want []string
+			}{
+				{[]int{30, 25}, []string{"alice", "bob"}},
+				{[]int{35}, []string{"carol"}},
+				{[]int{}, everyone},
+			} {
+				got, err := ant.Raw[string](app, query, sql.Named("ages", c.ages)).
+					All(t.Context())
+				require.NoError(t, err, "%s with %v", query, c.ages)
+				require.Equal(t, c.want, got, "%s with %v", query, c.ages)
+			}
+		}
+	})
+}

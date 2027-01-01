@@ -94,6 +94,27 @@ func TestBind(t *testing.T) {
 			[]any{[]int{1, 2}},
 		},
 		{
+			"list in IN and then outside it",
+			"a IN (@ids) OR b = ANY(@ids) OR c IN (@ids) OR d = ANY(@ids)",
+			"a IN ($1, $2) OR b = ANY($3) OR c IN ($1, $2) OR d = ANY($3)",
+			[]any{sql.Named("ids", []int{1, 2})},
+			[]any{1, 2, []int{1, 2}},
+		},
+		{
+			"list outside IN and then in it",
+			"cardinality(@ids) = 0 OR a IN (@ids)",
+			"cardinality($1) = 0 OR a IN ($2, $3)",
+			[]any{sql.Named("ids", []int{1, 2})},
+			[]any{[]int{1, 2}, 1, 2},
+		},
+		{
+			"empty list in IN and then outside it",
+			"a IN (@ids) OR b <> ALL(@ids)",
+			"a IN (NULL) OR b <> ALL($1)",
+			[]any{sql.Named("ids", []int{})},
+			[]any{[]int{}},
+		},
+		{
 			"function ending in IN is not IN",
 			"margin(@ids)",
 			"margin($1)",
