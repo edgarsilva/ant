@@ -1,5 +1,5 @@
 ---
-id: 349
+id: 358
 title: "antvet judges the columns a write names"
 area: tooling
 status: active
@@ -11,7 +11,7 @@ code: [tools/antvet/analyzer/analyzer.go]
 tests: [tools/antvet/analyzer/testdata/src/example/writes.go]
 ---
 
-# 349. antvet judges the columns a write names
+# 358. antvet judges the columns a write names
 
 **In short:** antvet reports a field of another model in `UpdateMany`, in a conflict written as an argument of `Upsert` or `WithConflict`, in what a merge writes, and in `InTuples`. It leaves alone a conflict held in a variable, and the source columns a merge reads.
 

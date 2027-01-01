@@ -6,7 +6,7 @@ status: amended
 tags: [antvet, analyzer, go-vet, types-identical, Find, Configure, subquery, antvet-ignore]
 issues: []
 related: [37]
-changed_by: [175, 349]
+changed_by: [175, 358]
 code: [tools/antvet/analyzer/analyzer.go, tools/antvet/cmd, Makefile]
 tests: [tools/antvet/analyzer/analyzer_test.go, tools/antvet/analyzer/testdata]
 ---
@@ -15,7 +15,7 @@ tests: [tools/antvet/analyzer/analyzer_test.go, tools/antvet/analyzer/testdata]
 
 **In short:** antvet compares models with types.Identical, reads Configure for the key, and reports a field of another model only in queries that plainly are not subqueries.
 
-> **Amended.** Decision 175 follows a query held in a variable of the function: when every use of the variable runs the query or builds it up into another such variable, its conditions are judged as its chain's would be (#220). The outer queries still end at a statement otherwise. Decision 349 also judges the columns that `UpdateMany`, a conflict, a merge and `InTuples` name.
+> **Amended.** Decision 175 follows a query held in a variable of the function: when every use of the variable runs the query or builds it up into another such variable, its conditions are judged as its chain's would be (#220). The outer queries still end at a statement otherwise. Decision 358 also judges the columns that `UpdateMany`, a conflict, a merge and `InTuples` name.
 
 ## Decision
 
