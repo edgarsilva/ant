@@ -2864,7 +2864,8 @@ func (u *unit) remove(ctx context.Context, to exec.Executor, removals []*node, f
 	return nil
 }
 
-// touch updates the parents of written children that ask for it, once each.
+// touch updates the parents of written children that ask for it, once each: the
+// parent a child has, and the one the write took it from (#841).
 func (u *unit) touch(ctx context.Context, to exec.Executor) error {
 	touched := map[rowID]bool{}
 
@@ -2883,36 +2884,66 @@ func (u *unit) touch(ctx context.Context, to exec.Executor) error {
 				return err
 			}
 
-			key, ok := link.Local.Key(n.entity)
-
-			updated := link.Target.Updated
-			if !ok || updated == nil || !link.BelongsTo || touched[rowID{link.Target, key}] {
+			if link.Target.Updated == nil || !link.BelongsTo {
 				continue
 			}
 
-			touched[rowID{link.Target, key}] = true
+			for _, key := range n.parents(link) {
+				if touched[rowID{link.Target, key}] {
+					continue
+				}
 
-			now := timeValue(updated, u.s.settings.timestamp()).Interface()
-			if _, err := u.s.runOn(ctx, to, &qb.Update{
-				Table: link.Target.Table,
-				Set:   []qb.Assignment{{Column: updated.Column, Value: qb.Param{Value: now}}},
-				Where: append(
-					[]qb.Cond{
-						qb.Compare{
-							Left:  link.Target.Col(link.Foreign),
-							Op:    qb.OpEq,
-							Right: hidden(key, link.Sensitive()),
-						},
-					},
-					writeFilters(link.Target)...,
-				),
-			}); err != nil {
-				return err
+				touched[rowID{link.Target, key}] = true
+
+				if err := u.touchRow(ctx, to, link, key); err != nil {
+					return err
+				}
 			}
 		}
 	}
 
 	return nil
+}
+
+// parents returns the keys of the rows a written node refers to by link: the one
+// it holds now, and the one its row held before the write.
+func (n *node) parents(link meta.Link) []any {
+	var keys []any
+
+	if key, ok := link.Local.Key(n.entity); ok {
+		keys = append(keys, key)
+	}
+
+	if n.entry != nil && !n.insert {
+		if key, ok := n.entry.OriginalKeyOf(link.Local); ok {
+			keys = append(keys, key)
+		}
+	}
+
+	return keys
+}
+
+// touchRow sets UpdatedAt of the row of link's target with the given key.
+func (u *unit) touchRow(ctx context.Context, to exec.Executor, link meta.Link, key any) error {
+	updated := link.Target.Updated
+	now := timeValue(updated, u.s.settings.timestamp()).Interface()
+
+	_, err := u.s.runOn(ctx, to, &qb.Update{
+		Table: link.Target.Table,
+		Set:   []qb.Assignment{{Column: updated.Column, Value: qb.Param{Value: now}}},
+		Where: append(
+			[]qb.Cond{
+				qb.Compare{
+					Left:  link.Target.Col(link.Foreign),
+					Op:    qb.OpEq,
+					Right: hidden(key, link.Sensitive()),
+				},
+			},
+			writeFilters(link.Target)...,
+		),
+	})
+
+	return err
 }
 
 // hooked reports whether a hook will run, which a transaction must cover, since

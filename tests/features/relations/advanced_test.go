@@ -572,3 +572,100 @@ func TestTouch(t *testing.T) {
 		require.Greater(t, stored.Year(), 2000)
 	})
 }
+
+// Rejoinder can leave its debate, and touches it.
+type Rejoinder struct {
+	ID       int64
+	DebateID *int64
+	Text     string
+	Debate   *Debate
+}
+
+func (Rejoinder) Configure(b *ant.ModelBuilder[Rejoinder]) {
+	b.BelongsTo(&Rejoinders.Debate).Touch()
+}
+
+// Debate's UpdatedAt moves when a rejoinder is written, or leaves it.
+type Debate struct {
+	ID         int64
+	UpdatedAt  time.Time
+	Rejoinders []Rejoinder
+}
+
+// DebateDB holds them.
+type DebateDB struct {
+	ant.Context
+	Debates    ant.Table[Debate]
+	Rejoinders ant.Table[Rejoinder]
+}
+
+// The probes of the debates and their rejoinders.
+var (
+	Debates    = ant.Fields[Debate]()
+	Rejoinders = ant.Fields[Rejoinder]()
+)
+
+// A child that leaves its parent touches it, and the one it moves to (#841).
+func TestTouchReachesTheParentAChildLeaves(t *testing.T) {
+	const ddl = `
+		CREATE TABLE debates (id BIGSERIAL PRIMARY KEY, updated_at TIMESTAMPTZ NOT NULL);
+		CREATE TABLE rejoinders (id BIGSERIAL PRIMARY KEY, debate_id BIGINT REFERENCES debates, text TEXT NOT NULL)`
+
+	for name, c := range map[string]struct {
+		change  func(t *testing.T, db *DebateDB, from, to *Debate)
+		touched []bool
+	}{
+		"unlinked by a slice": {
+			func(_ *testing.T, _ *DebateDB, from, _ *Debate) {
+				from.Rejoinders = from.Rejoinders[:1]
+			},
+			[]bool{true, false},
+		},
+		"moved by its foreign key": {
+			func(t *testing.T, db *DebateDB, from, to *Debate) {
+				rejoinder, err := db.Rejoinders.Find(t.Context(), from.Rejoinders[1].ID)
+				require.NoError(t, err)
+
+				rejoinder.DebateID = &to.ID
+			},
+			[]bool{true, true},
+		},
+		"edited": {
+			func(_ *testing.T, _ *DebateDB, from, _ *Debate) { from.Rejoinders[1].Text = "new" },
+			[]bool{true, false},
+		},
+		"left alone": {
+			func(*testing.T, *DebateDB, *Debate, *Debate) {},
+			[]bool{false, false},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture.RunTrackedWith(t, ddl, func(t *testing.T, db *DebateDB) {
+				ctx := t.Context()
+				from := &Debate{Rejoinders: []Rejoinder{{Text: "one"}, {Text: "two"}}}
+				to := &Debate{}
+
+				require.NoError(t, db.Debates.Insert(ctx, from))
+				require.NoError(t, db.Debates.Insert(ctx, to))
+
+				_, err := ant.Raw[any](db, "UPDATE debates SET updated_at = '2000-01-01'").Exec(ctx)
+				require.NoError(t, err)
+
+				require.NoError(t, db.ClearTracked(ctx))
+
+				read, err := db.Debates.Include(&Debates.Rejoinders).Find(ctx, from.ID)
+				require.NoError(t, err)
+				require.Len(t, read.Rejoinders, 2)
+
+				c.change(t, db, read, to)
+				require.NoError(t, db.SaveChanges(ctx))
+
+				for i, id := range []int64{from.ID, to.ID} {
+					debate, err := db.Debates.NoTracking().Find(ctx, id)
+					require.NoError(t, err)
+					require.Equal(t, c.touched[i], debate.UpdatedAt.Year() > 2000, "debate %d", i)
+				}
+			})
+		})
+	}
+}

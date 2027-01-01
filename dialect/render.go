@@ -1063,7 +1063,8 @@ func mysqlQuoted(q string, i int, backslash bool) (string, int) {
 }
 
 // binary writes arithmetic, and keeps arithmetic on integers integer
-// arithmetic on each database (IntegerDiv, CastIntegers).
+// arithmetic on each database (IntegerDiv, CastIntegers), and a division of
+// decimals from becoming one (FloatDiv).
 func (r *renderer) binary(e qb.Binary) {
 	op := " " + e.Op + " "
 
@@ -1083,7 +1084,15 @@ func (r *renderer) binary(e qb.Binary) {
 	}
 
 	r.write("(")
-	r.operand(e, e.Left)
+
+	if e.Op == "/" && !e.Integer && r.s.FloatDiv {
+		r.write("CAST(")
+		r.expr(e.Left)
+		r.write(" AS REAL)")
+	} else {
+		r.operand(e, e.Left)
+	}
+
 	r.write(op)
 	r.operand(e, e.Right)
 	r.write(")")

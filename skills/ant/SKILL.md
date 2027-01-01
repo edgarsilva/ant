@@ -192,9 +192,16 @@ func vips(ctx context.Context, accounts *ant.Table[Account]) ([]string, error) {
   field: `Open` refuses it. Keep a model with `time.Time`, and convert to and from the
   message in one function each way. GORM's method that names a table is not called either:
   name the table with `b.Table("...")` in `Configure`.
-- `time.Time` fields named `CreatedAt` and `UpdatedAt` are maintained by ant, on any
-  model. `ant.Base` is just `ID`, `CreatedAt` and `UpdatedAt`. A zero `UpdatedAt`,
-  as in a struct decoded from a request body, is stamped on every save.
+- `time.Time`, `ant.UnixTime` and `ant.UnixMilli` fields named `CreatedAt` and
+  `UpdatedAt` are maintained by ant unless `b.NoTimestamps()` opts out. `ant.Base`
+  is just `ID`, `CreatedAt` and `UpdatedAt`. A zero `UpdatedAt`, as in a struct
+  decoded from a request body, is stamped on every save. Before mapping an
+  existing nullable column to `time.Time`, backfill NULL timestamps and make
+  the column `NOT NULL`. `*time.Time` and `sql.Null[time.Time]` can keep legacy
+  NULLs; ant does not stamp them. To let a database default supply an unset
+  value on insert, declare it on the model, for example
+  `ant:"default=CURRENT_TIMESTAMP"`. A default on the database column alone
+  does not take effect when ant sends an explicit NULL.
 - A nullable column is a pointer or `sql.Null[T]` field. A plain field can't read
   `NULL`. Zero values are always written, never skipped.
 - Tags: `ant:"-"` (not a column), `column=name`, `unique`, `default=expr` (a zero
@@ -270,6 +277,12 @@ such as a folder with `ParentID`.
 
 A query is built from a table (`db.Users`) and runs at the call that takes `ctx`.
 Builder methods never return errors; the terminal call returns everything collected.
+
+The methods of a table have a type parameter that Go infers, as in
+`All[Ctx context.Context](ctx Ctx)` and `AllRows[L ant.Lazy](_ ...L)`. Never write it in a
+call: `db.Users.AllRows()` is the whole call. Two uses need more than the name. A table
+doesn't implement an interface, so pass `db.Users.Query()` where one is wanted. A method
+used as a value is `db.Users.All[context.Context]`, or a func that calls it.
 
 | Call | Returns |
 | --- | --- |

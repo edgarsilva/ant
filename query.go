@@ -752,7 +752,7 @@ func (q *untyped) fetchWith(
 			most = *limit
 		}
 
-		items, err = q.sources[0].collect(rows, most)
+		items, err = q.sources[0].collect(rows, most, q.state.models)
 	}
 
 	if err != nil {
@@ -1158,7 +1158,7 @@ func (q *Query[T]) Each(ctx context.Context) iter.Seq2[T, error] {
 		on.start()
 		defer on.stop()
 
-		stream(rows, yield)
+		stream(rows, yield, q.core.state.models)
 	}
 }
 
@@ -1575,7 +1575,7 @@ func (q *untyped) readRows(ctx context.Context, stmt qb.Statement) ([]unsafe.Poi
 			return nil, err
 		}
 
-		return q.sources[0].collect(rows, 0)
+		return q.sources[0].collect(rows, 0, q.state.models)
 	}
 
 	var out []unsafe.Pointer
@@ -1586,7 +1586,7 @@ func (q *untyped) readRows(ctx context.Context, stmt qb.Statement) ([]unsafe.Poi
 			return err
 		}
 
-		out, err = q.sources[0].collect(rows, 0)
+		out, err = q.sources[0].collect(rows, 0, q.state.models)
 
 		return err
 	})

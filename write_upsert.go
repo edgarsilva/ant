@@ -86,6 +86,40 @@ type Conflict struct {
 	set     []qb.Assignment
 	nothing bool
 	err     error
+
+	// first is the first field named, and other the first of another model than
+	// first's. A conflict does not know its model until a table writes with it,
+	// and if the fields are of two models, one of them is wrong for any table.
+	first, other namedColumn
+}
+
+// namedColumn is a column with the model of the field that named it.
+type namedColumn struct {
+	model  *meta.Model
+	column string
+}
+
+// name records the model of a field the conflict names.
+func (c *Conflict) name(model *meta.Model, column string) {
+	switch {
+	case c.first.model == nil:
+		c.first = namedColumn{model, column}
+	case c.other.model == nil && model != c.first.model:
+		c.other = namedColumn{model, column}
+	}
+}
+
+// foreign returns an error if the conflict names a field of another model. Only
+// the column's name goes into the statement, so such a field wrote the column
+// of the table that shares its name (#852).
+func (c *Conflict) foreign(model *meta.Model) error {
+	for _, n := range [...]namedColumn{c.first, c.other} {
+		if n.model != nil && n.model != model {
+			return wrongField(n.model.Column(n.column), n.model, model)
+		}
+	}
+
+	return nil
 }
 
 // OnConflict names the column of the unique constraint. Add more with And.
@@ -102,6 +136,7 @@ func (c *Conflict) add(ref FieldRef) *Conflict {
 	}
 
 	n.columns = append(n.columns, ref.field.Column)
+	n.name(ref.model, ref.field.Column)
 
 	return &n
 }
@@ -134,6 +169,7 @@ func (c *Conflict) DoUpdate(fields ...FieldRef) *Conflict {
 		}
 
 		n.update = append(n.update, ref.field.Column)
+		n.name(ref.model, ref.field.Column)
 	}
 
 	return &n
@@ -152,6 +188,7 @@ func (c *Conflict) Set(assignments ...Assignment) *Conflict {
 		}
 
 		n.set = append(n.set, a.node)
+		n.name(a.model, a.node.Column)
 	}
 
 	return &n
@@ -167,6 +204,7 @@ func (c *Conflict) Set(assignments ...Assignment) *Conflict {
 // the insert leaves the column to the database: a zero field with a default,
 // whose offered value is the database's default. There it writes what e holds,
 // zero or not, as Update would (#142). E is nil when the clause is only checked.
+// A field of another model is ErrWrongModel.
 //
 // Offered names the columns of an INSERT ... SELECT, nil for rows of entities.
 // Its offered row holds the default of every other column, so the update
@@ -177,6 +215,10 @@ func (c *Conflict) clause(
 	e unsafe.Pointer,
 	offered []string,
 ) (*qb.Conflict, error) {
+	if err := c.foreign(model); err != nil {
+		return nil, err
+	}
+
 	out := &qb.Conflict{Columns: c.columns, Target: partialTarget(model, c.columns)}
 
 	if c.nothing {
@@ -419,7 +461,7 @@ func storedColumns(model *meta.Model) []qb.Selected {
 // AfterInsert whichever way the database goes, as GORM runs its create hooks.
 // It ignores relations, as InsertMany does, and does not invoke SaveInterceptor
 // or Observer callbacks.
-func (t *Table[T]) Upsert(ctx context.Context, e *T, conflict *Conflict) (bool, error) {
+func (t *Table[T]) Upsert[Ctx context.Context](ctx Ctx, e *T, conflict *Conflict) (bool, error) {
 	model, err := t.model()
 	if err != nil {
 		return false, err
@@ -530,7 +572,7 @@ func (s *state) upsert(
 
 			rows, err := s.upsertRows(ctx, to, model, stmt, e, checked)
 			if err == nil {
-				err = readInto(rows, model.Type, e)
+				err = readInto(rows, model.Type, e, s.models)
 			}
 
 			if err != nil {
@@ -1058,8 +1100,8 @@ func WithConflict(c *Conflict) InsertOption { return func(o *insertOptions) { o.
 // RETURNING refuses them, as Insert does. With WithConflict, where rows may be
 // skipped, nothing is read back, keys and versions included. If it fails, the
 // structs are as they were.
-func (t *Table[T]) InsertMany(
-	ctx context.Context,
+func (t *Table[T]) InsertMany[Ctx context.Context](
+	ctx Ctx,
 	entities []*T,
 	options ...InsertOption,
 ) (int64, error) {
@@ -1439,7 +1481,7 @@ func (s *state) keyStep(ctx context.Context, to exec.Executor, model *meta.Model
 		return 0, err
 	}
 
-	steps, err := collect[int64](rows)
+	steps, err := collect[int64](rows, nil)
 	if err != nil || len(steps) == 0 {
 		return 0, err
 	}
@@ -1498,7 +1540,7 @@ func (s *state) insertKeys(
 		return nil, err
 	}
 
-	keys, err := collect[int64](rows)
+	keys, err := collect[int64](rows, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -1998,8 +2040,8 @@ func (s *state) insertBatch(
 // name, sets UpdatedAt and moves the version on. SQL Server has no such clause,
 // so there WithConflict returns ErrUnsupported. BatchSize has no effect, since
 // InsertFrom runs one statement.
-func (t *Table[T]) InsertFrom(
-	ctx context.Context,
+func (t *Table[T]) InsertFrom[Ctx context.Context](
+	ctx Ctx,
 	rows *Projection[T],
 	options ...InsertOption,
 ) (int64, error) {
@@ -2099,17 +2141,21 @@ func (s *state) insertFrom(
 // race, so run it with Attempts. Its reads go to the primary, never to a
 // replica, which may not hold the row yet. The bool reports whether e was
 // created.
-func (t *Table[T]) FirstOrCreate(ctx context.Context, e *T, conds ...Cond) (*T, bool, error) {
+func (t *Table[T]) FirstOrCreate[Ctx context.Context](
+	ctx Ctx,
+	e *T,
+	conds ...Cond,
+) (*T, bool, error) {
 	if e == nil {
 		return nil, false, ErrNilEntity
 	}
 
 	t = t.in(ctx)
-	ctx = OnPrimary(ctx)
+	primary := OnPrimary(ctx)
 
 	q := t.query().Where(conds...)
 
-	found, err := q.First(ctx)
+	found, err := q.First(primary)
 	if err == nil {
 		return found, false, nil
 	}
@@ -2121,9 +2167,9 @@ func (t *Table[T]) FirstOrCreate(ctx context.Context, e *T, conds ...Cond) (*T, 
 	created := error(nil)
 
 	if t.state.tx != nil {
-		created = t.state.savepoint(ctx, func() error { return t.Insert(ctx, e) })
+		created = t.state.savepoint(primary, func() error { return t.Insert(primary, e) })
 	} else {
-		created = t.Insert(ctx, e)
+		created = t.Insert(primary, e)
 	}
 
 	if created == nil {
@@ -2152,7 +2198,7 @@ func (t *Table[T]) FirstOrCreate(ctx context.Context, e *T, conds ...Cond) (*T, 
 	// A row that is still not there, as when the conflict was on another
 	// unique column, leaves the insert's error. Any other failure of the read
 	// is its own, such as a deadlock that a retry can get past.
-	found, err = q.First(ctx)
+	found, err = q.First(primary)
 	if errors.Is(err, ErrNotFound) {
 		return nil, false, created
 	}
@@ -2167,7 +2213,7 @@ func (t *Table[T]) FirstOrCreate(ctx context.Context, e *T, conds ...Cond) (*T, 
 // FirstOrNew returns the first row that meets conds, or e, not saved. The bool
 // reports whether a row was found. Since the row is to be saved next, it is read
 // from the primary, never from a replica, which may not hold it yet.
-func (t *Table[T]) FirstOrNew(ctx context.Context, e *T, conds ...Cond) (*T, bool, error) {
+func (t *Table[T]) FirstOrNew[Ctx context.Context](ctx Ctx, e *T, conds ...Cond) (*T, bool, error) {
 	found, err := t.query().Where(conds...).First(OnPrimary(ctx))
 
 	switch {
@@ -2191,8 +2237,8 @@ func (t *Table[T]) FirstOrNew(ctx context.Context, e *T, conds ...Cond) (*T, boo
 // Every entity is checked before any is written: the rules of the named columns,
 // then its Validate method, which sees the whole entity, so give it whole ones or
 // skip the checks with WithoutValidation. One bad entity stops them all.
-func (t *Table[T]) UpdateMany(
-	ctx context.Context,
+func (t *Table[T]) UpdateMany[Ctx context.Context](
+	ctx Ctx,
 	entities []*T,
 	fields ...FieldRef,
 ) (int64, error) {
@@ -2449,7 +2495,7 @@ func plainText(s string) (string, bool) {
 // rows instead of refusing, and AUTOINCREMENT is not reset (like PostgreSQL,
 // unlike MySQL and SQL Server). It stops tracking nothing, so call ClearTracked
 // if the context holds these rows.
-func (t *Table[T]) Truncate(ctx context.Context) error {
+func (t *Table[T]) Truncate[Ctx context.Context](ctx Ctx) error {
 	model, err := t.model()
 	if err != nil {
 		return err

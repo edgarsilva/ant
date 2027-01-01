@@ -283,6 +283,7 @@ func TestConformanceInsertFromConflictColumns(t *testing.T) {
 			labelOnly,
 			ant.WithConflict(byPair.DoUpdate(ant.F(&fixture.Users.Name))),
 		)
-		require.ErrorContains(t, err, "column name", "a field of another model")
+		require.ErrorIs(t, err, ant.ErrWrongModel)
+		require.ErrorContains(t, err, "User.Name is not a field of Membership")
 	})
 }

@@ -13,6 +13,67 @@ import (
 	"github.com/skudra-go/ant/tests/conformance/fixture"
 )
 
+// A decimal divides with its fraction when the stored amount is whole, which SQLite
+// keeps as an integer, and an integer still cuts its own off (#836).
+func TestConformanceDividingAWholeDecimal(t *testing.T) {
+	testdb.ForEach(t, func(t *testing.T, target testdb.Target) {
+		ctx := t.Context()
+		db := fixture.OpenTickets(t, target)
+		votes := 4
+
+		require.NoError(t, db.Tickets.Insert(ctx, &fixture.Ticket{
+			ID:     1,
+			Votes:  &votes,
+			Ref:    uuid.New(),
+			Amount: decimal.RequireFromString("10.00"),
+		}))
+
+		amount, count := ant.Col(&fixture.Tickets.Amount), ant.Col(&fixture.Tickets.Votes)
+		half := decimal.RequireFromString("2.5")
+
+		type row struct {
+			Value, Column, Percent, Total decimal.Decimal
+		}
+
+		into := ant.Fields[row]()
+
+		rows, err := ant.Project[row](
+			db.Tickets.Query(),
+			ant.IntoExpr(&into.Value, ant.MaxExpr(amount.Div(decimal.NewFromInt(4)))),
+			ant.IntoExpr(&into.Column, ant.MaxExpr(amount.DivExpr(count))),
+			ant.IntoExpr(
+				&into.Percent,
+				ant.MaxExpr(amount.Times(decimal.NewFromInt(21)).Div(decimal.NewFromInt(100))),
+			),
+			ant.IntoExpr(&into.Total, ant.SumExpr(amount).Div(decimal.NewFromInt(4))),
+		).All(ctx)
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		require.True(t, half.Equal(rows[0].Value), "10 / 4 is %s", rows[0].Value)
+		require.True(t, half.Equal(rows[0].Column), "10 / votes is %s", rows[0].Column)
+		require.True(t, half.Equal(rows[0].Total), "sum / 4 is %s", rows[0].Total)
+
+		require.True(
+			t,
+			decimal.RequireFromString("2.1").Equal(rows[0].Percent),
+			"21%% is %s",
+			rows[0].Percent,
+		)
+
+		n, err := db.Tickets.Where(amount.DivExpr(count).Eq(half)).Count(ctx)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, n)
+
+		_, err = db.Tickets.Where(ant.Eq(&fixture.Tickets.ID, 1)).
+			Update(ctx, ant.SetExpr(&fixture.Tickets.Amount, amount.DivExpr(count)))
+		require.NoError(t, err)
+
+		ticket, err := db.Tickets.Find(ctx, 1)
+		require.NoError(t, err)
+		require.Equal(t, "2.5", ticket.Amount.String())
+	})
+}
+
 // Arithmetic between two columns, of one type or of two, gives the same on every
 // database, in a projection, a condition, an ordering, an aggregate and an update.
 func TestConformanceArithmeticBetweenExpressions(t *testing.T) {
