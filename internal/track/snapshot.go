@@ -224,7 +224,7 @@ func rescan(v reflect.Value) (reflect.Value, bool) {
 		return reflect.Value{}, false
 	}
 
-	return out, sameFields(v, out, sameInstant) || sameStored(v, out, sameInstant)
+	return out, sameFields(v, out) || sameStored(v, out)
 }
 
 // scanned returns a new t that scanned a value a driver.Valuer gave. Bytes are
@@ -281,16 +281,8 @@ func storedValue(v reflect.Value) (driver.Value, bool) {
 	return stored, err == nil
 }
 
-// sameTime reports whether two times are the same value of a column.
-type sameTime func(a, b time.Time) bool
-
-func sameInstant(a, b time.Time) bool { return a.Equal(b) }
-
-// sameDay is sameTime for a column declared date, which holds the day a time shows.
-func sameDay(a, b time.Time) bool { return valuer.DayOf(a).Equal(valuer.DayOf(b)) }
-
 // sameStored reports whether a and b store the same value.
-func sameStored(a, b reflect.Value, equal sameTime) bool {
+func sameStored(a, b reflect.Value) bool {
 	x, ok := storedValue(a)
 	if !ok {
 		return false
@@ -298,7 +290,67 @@ func sameStored(a, b reflect.Value, equal sameTime) bool {
 
 	y, ok := storedValue(b)
 
-	return ok && sameValue(reflect.ValueOf(x), reflect.ValueOf(y), equal)
+	return ok && sameValue(reflect.ValueOf(x), reflect.ValueOf(y))
+}
+
+// sameDay reports whether a and b show the same day.
+func sameDay(a, b time.Time) bool { return valuer.DayOf(a).Equal(valuer.DayOf(b)) }
+
+// sameDate is sameValue for a column declared date, which compares as it is
+// stored: a time by the day it shows, NULL as NULL whatever time is left in it,
+// and any other driver.Valuer by what it gives. If that is a time, it may be
+// stored as its day in UTC, so it is the same only at the same instant too.
+func sameDate(a, b reflect.Value) bool {
+	if !a.IsValid() || !b.IsValid() || a.Type() != b.Type() {
+		return sameValue(a, b)
+	}
+
+	if x, y, ok := times(a, b); ok {
+		return sameDay(x, y)
+	}
+
+	switch a.Type() {
+	case reflect.TypeFor[sql.NullTime](),
+		reflect.TypeFor[sql.Null[time.Time]](),
+		reflect.TypeFor[sql.Null[*time.Time]]():
+		held, valid := a.Field(0), a.Field(1).Bool()
+		if !valid || !b.Field(1).Bool() {
+			return valid == b.Field(1).Bool()
+		}
+
+		return sameDate(held, b.Field(0))
+	}
+
+	if a.Kind() == reflect.Pointer || a.Kind() == reflect.Interface {
+		if a.IsNil() || b.IsNil() {
+			return a.IsNil() == b.IsNil()
+		}
+
+		return sameDate(a.Elem(), b.Elem())
+	}
+
+	if x, ok := storedValue(a); ok {
+		y, ok := storedValue(b)
+		if !ok {
+			return false
+		}
+
+		stored, other := reflect.ValueOf(x), reflect.ValueOf(y)
+
+		return sameValue(stored, other) && sameDate(stored, other)
+	}
+
+	if a.Kind() == reflect.Slice && a.IsNil() == b.IsNil() && a.Len() == b.Len() {
+		for i := range a.Len() {
+			if !sameDate(a.Index(i), b.Index(i)) {
+				return false
+			}
+		}
+
+		return true
+	}
+
+	return sameValue(a, b)
 }
 
 var (
@@ -374,7 +426,7 @@ func buildComparer(t reflect.Type) comparer {
 	}
 
 	return func(a, b unsafe.Pointer) bool {
-		return sameValue(reflect.NewAt(t, a).Elem(), reflect.NewAt(t, b).Elem(), sameInstant)
+		return sameValue(reflect.NewAt(t, a).Elem(), reflect.NewAt(t, b).Elem())
 	}
 }
 
@@ -383,9 +435,9 @@ func buildComparer(t reflect.Type) comparer {
 func sameFloat(a, b float64) bool { return a == b || a != a && b != b }
 
 // sameValue is reflect.DeepEqual as change tracking needs it: a NaN is the same
-// as a NaN, and times are the same as equal says: at one instant, in any zone, or
-// on one day for a date. Nil and empty differ, as NULL and empty do.
-func sameValue(a, b reflect.Value, equal sameTime) bool {
+// as a NaN, and a time is the same as another at that instant, in any zone, as
+// in a time.Time field. Nil and empty differ, as NULL and empty do.
+func sameValue(a, b reflect.Value) bool {
 	if a.IsValid() != b.IsValid() {
 		return false
 	}
@@ -399,7 +451,7 @@ func sameValue(a, b reflect.Value, equal sameTime) bool {
 	}
 
 	if x, y, ok := times(a, b); ok {
-		return equal(x, y)
+		return x.Equal(y)
 	}
 
 	switch a.Kind() {
@@ -418,13 +470,13 @@ func sameValue(a, b reflect.Value, equal sameTime) bool {
 			return (*big.Int)(a.UnsafePointer()).Cmp((*big.Int)(b.UnsafePointer())) == 0
 		}
 
-		return sameValue(a.Elem(), b.Elem(), equal)
+		return sameValue(a.Elem(), b.Elem())
 	case reflect.Interface:
 		if a.IsNil() || b.IsNil() {
 			return a.IsNil() == b.IsNil()
 		}
 
-		return sameValue(a.Elem(), b.Elem(), equal)
+		return sameValue(a.Elem(), b.Elem())
 	case reflect.Slice:
 		if a.IsNil() != b.IsNil() || a.Len() != b.Len() {
 			return false
@@ -438,7 +490,7 @@ func sameValue(a, b reflect.Value, equal sameTime) bool {
 		fallthrough
 	case reflect.Array:
 		for i := range a.Len() {
-			if !sameValue(a.Index(i), b.Index(i), equal) {
+			if !sameValue(a.Index(i), b.Index(i)) {
 				return false
 			}
 		}
@@ -451,7 +503,7 @@ func sameValue(a, b reflect.Value, equal sameTime) bool {
 
 		for iter := a.MapRange(); iter.Next(); {
 			other := b.MapIndex(iter.Key())
-			if !other.IsValid() || !sameValue(iter.Value(), other, equal) {
+			if !other.IsValid() || !sameValue(iter.Value(), other) {
 				return false
 			}
 		}
@@ -461,7 +513,7 @@ func sameValue(a, b reflect.Value, equal sameTime) bool {
 		// The fields come first: they are quicker to compare than what the value
 		// stores, which can also differ between two calls. But an empty map that
 		// was scanned from nothing may be nil, and is no change.
-		return sameFields(a, b, equal) || meta.Opaque(a.Type()) && sameStored(a, b, equal)
+		return sameFields(a, b) || meta.Opaque(a.Type()) && sameStored(a, b)
 	case reflect.Func, reflect.Chan, reflect.UnsafePointer:
 		return a.Pointer() == b.Pointer()
 	case reflect.Bool:
@@ -480,9 +532,9 @@ func sameValue(a, b reflect.Value, equal sameTime) bool {
 	return false
 }
 
-func sameFields(a, b reflect.Value, equal sameTime) bool {
+func sameFields(a, b reflect.Value) bool {
 	for i := range a.NumField() {
-		if !sameValue(a.Field(i), b.Field(i), equal) {
+		if !sameValue(a.Field(i), b.Field(i)) {
 			return false
 		}
 	}
@@ -596,11 +648,7 @@ func equalAt(f *meta.Field, x, y unsafe.Pointer) bool {
 
 	if f.IsDate() {
 		c = func(a, b unsafe.Pointer) bool {
-			return sameValue(
-				reflect.NewAt(f.Type, a).Elem(),
-				reflect.NewAt(f.Type, b).Elem(),
-				sameDay,
-			)
+			return sameDate(reflect.NewAt(f.Type, a).Elem(), reflect.NewAt(f.Type, b).Elem())
 		}
 	}
 

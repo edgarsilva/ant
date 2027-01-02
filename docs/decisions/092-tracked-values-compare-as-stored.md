@@ -15,7 +15,7 @@ tests: [internal/track/track_test.go, tests/features/change_tracking/probes_test
 
 **In short:** Change tracking compares with DeepEqual except NaN equals NaN and equal instants match in any zone, so unchanged rows write nothing.
 
-> **Amended by [367](367-a-tracked-date-has-changed-when-its-day-has.md).** A time in a column declared `date` is compared by the day it shows, not by its instant.
+> **Amended by [367](367-a-tracked-date-has-changed-when-its-day-has.md).** A column declared `date` is compared by the day it stores, not by the instant of its time.
 
 ## Decision
 

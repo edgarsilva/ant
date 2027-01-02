@@ -341,7 +341,10 @@ needs a session in UTC for all three: set `time_zone` in the DSN.
 Times are stored in UTC on every database, also in a PostgreSQL `timestamp`
 column, which keeps no zone. For a column declared
 `b.Column(&T.Day).Type("date")`, a time stands for the day it shows in its own
-zone, on every database, in writes, conditions and keys. An argument of raw SQL has no column, so give a `date` there a time in UTC.
+zone, on every database, in writes, conditions and keys. `SaveChanges` compares it by
+that day: moving a loaded date to a zone west of UTC and saving stores the day before, so
+convert a copy to show it. An argument of raw SQL has no column, so give a `date`
+there a time in UTC.
 `ant.Inc(&Posts.Votes, 1)` on a `Votes *int` counts a NULL from 0, and
 `SumOf` over no rows returns the zero value (nil for a pointer field).
 
