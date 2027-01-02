@@ -61,6 +61,7 @@ var syntax = dialect.Syntax{
 	PlainValues:        true,
 	CastNumeric:        true,
 	FloatDiv:           true,
+	StoresFractions:    true,
 }
 
 // timeLayout is how ant writes a time on SQLite, in UTC: the layout SQLite's own

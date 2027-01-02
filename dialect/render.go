@@ -1124,7 +1124,11 @@ func (r *renderer) operand(e qb.Binary, x qb.Expr) {
 }
 
 func (r *renderer) selected(s qb.Selected) {
-	r.expr(s.Value)
+	if s.Whole && r.s.StoresFractions {
+		r.rounded(s.Alias)
+	} else {
+		r.expr(s.Value)
+	}
 
 	if s.Alias != "" {
 		r.write(" AS ")
@@ -1840,8 +1844,42 @@ func (r *renderer) assignments(set []qb.Assignment) {
 	list(r, set, func(a qb.Assignment) {
 		r.quote(a.Column)
 		r.write(" = ")
-		r.expr(a.Value)
+		r.assignedValue(a)
 	})
+}
+
+// assignedValue writes the value of an assignment. One to round is named by a
+// subquery first, so that it is computed once.
+func (r *renderer) assignedValue(a qb.Assignment) {
+	if !a.Whole || !r.s.StoresFractions {
+		r.expr(a.Value)
+
+		return
+	}
+
+	r.write("(SELECT ")
+	r.rounded(wholeAlias)
+	r.write(" FROM (SELECT ")
+	r.expr(a.Value)
+	r.write(" AS ")
+	r.quote(wholeAlias)
+	r.write("))")
+}
+
+// wholeAlias names a value that assignedValue rounds.
+const wholeAlias = "ant_n"
+
+// rounded writes the column name, rounded to an integer if it is a float. An
+// integer is left as it is, since ROUND makes it a float, which holds no more
+// than 53 bits of it.
+func (r *renderer) rounded(name string) {
+	r.write("CASE typeof(")
+	r.quote(name)
+	r.write(") WHEN 'real' THEN CAST(ROUND(")
+	r.quote(name)
+	r.write(") AS INTEGER) ELSE ")
+	r.quote(name)
+	r.write(" END")
 }
 
 func (r *renderer) returning(items []qb.Selected) {
@@ -1933,8 +1971,17 @@ func (r *renderer) insert(s *qb.Insert) {
 // a join's, so a SELECT with no WHERE gets one that every row meets. MySQL and
 // MariaDB see the SELECT's columns in ON DUPLICATE KEY UPDATE, where one named
 // as the table's is ambiguous, so the rows come from a derived table whose
-// columns have names of their own, as rowsSelect gives them.
+// columns have names of their own, as rowsSelect gives them. A database that would
+// store a fraction in an integer column rounds the rows of a derived table too: the
+// value may be an aggregate, which a subquery around it alone would compute over its
+// own rows.
 func (r *renderer) insertSelect(s *qb.Insert) *qb.Select {
+	if r.s.StoresFractions && slices.ContainsFunc(s.From.Columns, func(c qb.Selected) bool {
+		return c.Whole
+	}) {
+		return roundedRows(s)
+	}
+
 	switch {
 	case s.Conflict == nil:
 		return s.From
@@ -1958,6 +2005,34 @@ func (r *renderer) insertSelect(s *qb.Insert) *qb.Select {
 	from.Where = []qb.Cond{qb.Fragment{SQL: "1 = 1"}}
 
 	return &from
+}
+
+// roundedRows returns a SELECT that reads the rows of s from a derived table and
+// rounds the columns marked Whole.
+func roundedRows(s *qb.Insert) *qb.Select {
+	inner := *s.From
+	inner.Columns = slices.Clone(s.From.Columns)
+
+	outer := &qb.Select{
+		Columns: make([]qb.Selected, len(inner.Columns)),
+		From:    qb.Source{Sub: &inner, Alias: rowsAlias},
+	}
+
+	for i, c := range inner.Columns {
+		outer.Columns[i] = qb.Selected{
+			Value: qb.Column{Name: c.Alias},
+			Alias: c.Alias,
+			Whole: c.Whole,
+		}
+
+		inner.Columns[i].Whole = false
+	}
+
+	if s.Conflict != nil {
+		outer.Where = []qb.Cond{qb.Fragment{SQL: "1 = 1"}}
+	}
+
+	return outer
 }
 
 func (r *renderer) conflict(s *qb.Insert) {

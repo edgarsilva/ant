@@ -104,6 +104,9 @@ type Syntax struct {
 	// float, for a database that keeps a whole decimal as an integer and divides
 	// two integers as integers, with the fraction cut off (SQLite).
 	FloatDiv bool
+	// StoresFractions says an integer column keeps the fraction of a number
+	// written to it, so one that can have a fraction is rounded first (SQLite).
+	StoresFractions bool
 	// CastIntegers writes a value bound in integer arithmetic as CAST(? AS
 	// SIGNED), or UNSIGNED past the largest signed one, for MySQL, which takes
 	// a bare ? beside a DECIMAL, such as a sum, as DECIMAL(65,30): the result

@@ -133,7 +133,7 @@ func (r *renderer) watchSet(table *qb.TableRef, set []qb.Assignment) []seen {
 		r.write(" = ")
 
 		if bound(a.Value) {
-			r.expr(a.Value)
+			r.assignedValue(a)
 
 			continue
 		}
@@ -142,7 +142,7 @@ func (r *renderer) watchSet(table *qb.TableRef, set []qb.Assignment) []seen {
 			found = make([]seen, len(set))
 		}
 
-		found[i] = r.watch(table, set, func() { r.expr(a.Value) })
+		found[i] = r.watch(table, set, func() { r.assignedValue(a) })
 	}
 
 	return found
@@ -276,7 +276,7 @@ func (r *renderer) update(s *qb.Update) {
 				for i, a := range s.Set {
 					if i < len(frozen) && frozen[i] {
 						r.write(", ")
-						r.again(found[i], func() { r.expr(a.Value) })
+						r.again(found[i], func() { r.assignedValue(a) })
 						r.write(" AS ")
 						r.quote(Numbered("ant_v", i+1))
 					}
@@ -311,13 +311,13 @@ func (r *renderer) update(s *qb.Update) {
 
 		switch {
 		case found == nil:
-			r.expr(s.Set[i].Value)
+			r.assignedValue(s.Set[i])
 		case frozen[i]:
 			r.quote(rowsAlias)
 			r.write(".")
 			r.quote(Numbered("ant_v", i+1))
 		default:
-			r.again(found[i], func() { r.expr(s.Set[i].Value) })
+			r.again(found[i], func() { r.assignedValue(s.Set[i]) })
 		}
 	}
 
@@ -494,6 +494,6 @@ func (r *renderer) assignConflict(s *qb.Insert) {
 
 		r.quote(set[i].Column)
 		r.write(" = ")
-		r.again(found[i], func() { r.expr(set[i].Value) })
+		r.again(found[i], func() { r.assignedValue(set[i]) })
 	}
 }

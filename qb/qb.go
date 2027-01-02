@@ -1083,6 +1083,10 @@ func (q requalify) expr(e Expr) Expr {
 type Assignment struct {
 	Column string
 	Value  Expr
+	// Whole says that the column holds integers and Value can have a fraction.
+	// It is rounded to an integer on a database that would store the fraction.
+	// See dialect.Syntax.StoresFractions.
+	Whole bool
 }
 
 // Order is one ORDER BY term.
@@ -1106,6 +1110,9 @@ const (
 type Selected struct {
 	Value Expr
 	Alias string
+	// Whole says that an INSERT ... SELECT writes the item to an integer column,
+	// and that Value can have a fraction, as Assignment.Whole does.
+	Whole bool
 }
 
 // Joined is a parenthesized table join, such as (a JOIN b ON ...).

@@ -150,10 +150,36 @@ func SetExpr[V any](field *V, value Expr[V]) Assignment {
 	}
 
 	return Assignment{
-		node:  qb.Assignment{Column: f.Column, Value: caseInto(f, value.node)},
+		node: qb.Assignment{
+			Column: f.Column,
+			Value:  caseInto(f, value.node),
+			Whole:  holdsInteger[V]() && fractional(value.node),
+		},
 		model: model,
 		refs:  value.refs,
 	}
+}
+
+// fractional reports whether node, an expression of an integer type, can have a
+// fraction: whether it computes with a number of another type, as an integer
+// column divided by a decimal one does.
+func fractional(node qb.Expr) bool {
+	switch n := node.(type) {
+	case qb.Binary:
+		return !n.Integer || fractional(n.Left) || fractional(n.Right)
+	case qb.Func:
+		return slices.ContainsFunc(n.Args, fractional)
+	case qb.Case:
+		return fractional(n.Else) ||
+			slices.ContainsFunc(n.Whens, func(w qb.When) bool { return fractional(w.Then) })
+	case qb.Subquery:
+		return n.Select != nil &&
+			slices.ContainsFunc(n.Select.Columns, func(c qb.Selected) bool {
+				return fractional(c.Value)
+			})
+	}
+
+	return false
 }
 
 // caseInto returns node as it is written to f, with the bound values of a CASE
