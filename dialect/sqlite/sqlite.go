@@ -300,6 +300,10 @@ func state(err error) string {
 // both names are looked for, as a method and as a field, but only on a type whose
 // package is named after SQLite: an app's own error may have a Code too, and
 // reading its 5 as SQLite's "busy" would run a transaction again.
+//
+// A foreign key with RESTRICT fails with the code of a trigger, 1811, which
+// RAISE(ABORT) in an app's own trigger has too. SQLite's text tells them apart,
+// and read gets 787, the code of every other foreign key (#916).
 func driverErrors(err error, read func(code int, e error) bool) {
 	errs.Find(err, func(e error) bool {
 		v := reflect.ValueOf(e)
@@ -308,6 +312,9 @@ func driverErrors(err error, read func(code int, e error) bool) {
 		}
 
 		code := resultCode(v)
+		if code == 1811 && strings.Contains(e.Error(), "FOREIGN KEY constraint failed") {
+			code = 787
+		}
 
 		return code != 0 && read(code, e)
 	})
