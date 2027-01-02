@@ -289,15 +289,6 @@ func sameInstant(a, b time.Time) bool { return a.Equal(b) }
 // sameDay is sameTime for a column declared date, which holds the day a time shows.
 func sameDay(a, b time.Time) bool { return valuer.DayOf(a).Equal(valuer.DayOf(b)) }
 
-// timesOf returns how the times in f compare.
-func timesOf(f *meta.Field) sameTime {
-	if f.IsDate() {
-		return sameDay
-	}
-
-	return sameInstant
-}
-
 // sameStored reports whether a and b store the same value.
 func sameStored(a, b reflect.Value, equal sameTime) bool {
 	x, ok := storedValue(a)

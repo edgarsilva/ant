@@ -302,6 +302,17 @@ func (t *Tracker) Clean() bool {
 	return true
 }
 
+// comparison is how clean compares a field: byValue if it holds no time, and
+// otherwise by its instant, by the day it shows for a date, or by the field's Equal.
+type comparison uint8
+
+const (
+	byValue comparison = iota
+	byInstant
+	byDay
+	byComparer
+)
+
 func (b *batch) clean() bool {
 	layout := b.model.SnapshotLayout()
 
@@ -323,11 +334,18 @@ func (b *batch) clean() bool {
 
 	list, left := -1, 0
 
-	sameTimes := make([]sameTime, len(layout.Fields))
+	compared := make([]comparison, len(layout.Fields))
 
 	for j, f := range layout.Fields {
-		if f.Type == timeType {
-			sameTimes[j] = timesOf(f)
+		switch {
+		case f.Type != timeType:
+			compared[j] = byValue
+		case f.Equal != nil:
+			compared[j] = byComparer
+		case f.IsDate():
+			compared[j] = byDay
+		default:
+			compared[j] = byInstant
 		}
 	}
 
@@ -346,7 +364,7 @@ func (b *batch) clean() bool {
 		for j, f := range layout.Fields {
 			now, was := unsafe.Add(entity, f.Offset), unsafe.Add(row, layout.PackedOffsets[j])
 
-			if sameTimes[j] == nil {
+			if compared[j] == byValue {
 				if !equalAt(f, now, was) {
 					return false
 				}
@@ -357,8 +375,18 @@ func (b *batch) clean() bool {
 			then := unpackTime(*(*int64)(was), b.zones[times])
 			times++
 
-			if f.Equal == nil && !sameTimes[j](*(*time.Time)(now), then) ||
-				f.Equal != nil && !equalTime(f, now, then) {
+			same := false
+
+			switch compared[j] {
+			case byComparer:
+				same = equalTime(f, now, then)
+			case byDay:
+				same = sameDay(*(*time.Time)(now), then)
+			case byInstant:
+				same = (*time.Time)(now).Equal(then)
+			}
+
+			if !same {
 				return false
 			}
 		}
