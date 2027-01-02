@@ -350,6 +350,8 @@ func TestViolation(t *testing.T) {
 		{codeError{275, "constraint failed: CHECK constraint failed: age >= 0 (275)"}, "", ""},
 		{codeError{787, "constraint failed: FOREIGN KEY constraint failed (787)"}, "", ""},
 		{codeError{1811, "constraint failed: FOREIGN KEY constraint failed (1811)"}, "", ""},
+		{codeError{1811, "FOREIGN KEY constraint failed"}, "", ""},
+		{codeError{1811, "sqlite3: constraint failed: FOREIGN KEY constraint failed"}, "", ""},
 	}
 
 	for _, c := range cases {
@@ -361,16 +363,24 @@ func TestViolation(t *testing.T) {
 }
 
 // RAISE(ABORT) in an app's own trigger has the code of a foreign key with
-// RESTRICT, and is no violation (#916).
+// RESTRICT, and is no violation, even where its text holds SQLite's (#916).
 func TestTriggerIsNoViolation(t *testing.T) {
-	err := codeError{1811, "constraint failed: not allowed (1811)"}
+	for _, msg := range []string{
+		"constraint failed: not allowed (1811)",
+		"FOREIGN KEY constraint failed during page cleanup",
+		"constraint failed: FOREIGN KEY constraint failed during page cleanup (1811)",
+		"sqlite3: constraint failed: FOREIGN KEY constraint failed during page cleanup",
+		"constraint failed: pages: FOREIGN KEY constraint failed (1811)",
+	} {
+		err := codeError{1811, msg}
 
-	if got := state(err); got != "" {
-		t.Errorf("got state %q, want none", got)
-	}
+		if got := state(err); got != "" {
+			t.Errorf("%q: got state %q, want none", msg, got)
+		}
 
-	if got, ok := violation(err); ok {
-		t.Errorf("got violation %+v, want none", got)
+		if got, ok := violation(err); ok {
+			t.Errorf("%q: got violation %+v, want none", msg, got)
+		}
 	}
 }
 

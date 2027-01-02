@@ -38,10 +38,12 @@ func TestSQLiteDriverErrors(t *testing.T) {
 		);
 		CREATE TABLE pages (
 			id INTEGER PRIMARY KEY,
-			parent_id INTEGER NOT NULL REFERENCES parents (id) ON DELETE RESTRICT
+			parent_id INTEGER NOT NULL REFERENCES parents (id) ON DELETE RESTRICT ON UPDATE RESTRICT
 		);
 		CREATE TRIGGER pages_kept BEFORE DELETE ON pages
 			BEGIN SELECT RAISE(ABORT, 'pages are kept'); END;
+		CREATE TRIGGER pages_cleaned BEFORE UPDATE ON pages
+			BEGIN SELECT RAISE(ABORT, 'FOREIGN KEY constraint failed during page cleanup'); END;
 		INSERT INTO parents VALUES (1), (3);
 		INSERT INTO pages VALUES (1, 3);
 		INSERT INTO children VALUES (1, 1, 'first', 0);
@@ -59,7 +61,9 @@ func TestSQLiteDriverErrors(t *testing.T) {
 		{"unique", "INSERT INTO children VALUES (2, 1, 'first', 0)", "23505", ant.KindConflict, ant.IsUniqueViolation},
 		{"foreign key", "INSERT INTO children VALUES (2, 9, 'next', 0)", "23503", ant.KindConflict, ant.IsForeignKeyViolation},
 		{"restricted delete", "DELETE FROM parents WHERE id = 3", "23503", ant.KindConflict, ant.IsForeignKeyViolation},
+		{"restricted update", "UPDATE parents SET id = 4 WHERE id = 3", "23503", ant.KindConflict, ant.IsForeignKeyViolation},
 		{"trigger", "DELETE FROM pages", "", ant.KindInternal, nil},
+		{"trigger with the text of a foreign key", "UPDATE pages SET id = 2", "", ant.KindInternal, nil},
 		{"not null", "INSERT INTO children VALUES (2, 1, NULL, 0)", "23502", ant.KindInvalid, ant.IsNotNullViolation},
 		{"check", "INSERT INTO children VALUES (2, 1, 'next', -1)", "23514", ant.KindInvalid, ant.IsCheckViolation},
 		{"missing table", "INSERT INTO missing VALUES (1)", "42P01", ant.KindInternal, nil},

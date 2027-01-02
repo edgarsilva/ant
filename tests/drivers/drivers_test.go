@@ -166,7 +166,30 @@ func failures(t *testing.T, target testdb.Target, driver string) {
 		})
 	}
 
+	if target.Name == "sqlite" {
+		t.Run("trigger", func(t *testing.T) { trigger(t, db) })
+	}
+
 	t.Run("locked", func(t *testing.T) { locked(t, target, db) })
+}
+
+// trigger fails with an app's own text, which holds SQLite's for a foreign key and
+// has the code of one with RESTRICT (#916).
+func trigger(t *testing.T, db *DB) {
+	t.Helper()
+
+	ctx := t.Context()
+
+	_, err := ant.Raw[int](db, `CREATE TRIGGER notes_kept BEFORE DELETE ON notes
+		BEGIN SELECT RAISE(ABORT, 'FOREIGN KEY constraint failed during page cleanup'); END`).Exec(ctx)
+	require.NoError(t, err)
+
+	_, err = ant.Raw[int](db, "DELETE FROM notes").Exec(ctx)
+	require.ErrorContains(t, err, "during page cleanup")
+	t.Logf("%T: %v", err, err)
+	require.Empty(t, ant.SQLState(err))
+	require.Equal(t, ant.KindInternal, ant.KindOf(err))
+	require.False(t, ant.IsForeignKeyViolation(err))
 }
 
 // locked asks for a row that another transaction holds, or on SQLite for the
