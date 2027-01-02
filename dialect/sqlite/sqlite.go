@@ -302,8 +302,8 @@ func state(err error) string {
 // reading its 5 as SQLite's "busy" would run a transaction again.
 //
 // A foreign key with RESTRICT fails with the code of a trigger, 1811, which
-// RAISE(ABORT) in an app's own trigger has too. SQLite's text tells them apart,
-// and read gets 787, the code of every other foreign key (#916).
+// RAISE(ABORT) in an app's own trigger has too. restricted tells them apart by
+// SQLite's text, and read gets 787, the code of every other foreign key (#916).
 func driverErrors(err error, read func(code int, e error) bool) {
 	errs.Find(err, func(e error) bool {
 		v := reflect.ValueOf(e)
@@ -312,12 +312,27 @@ func driverErrors(err error, read func(code int, e error) bool) {
 		}
 
 		code := resultCode(v)
-		if code == 1811 && strings.Contains(e.Error(), "FOREIGN KEY constraint failed") {
+		if code == 1811 && restricted(e.Error()) {
 			code = 787
 		}
 
 		return code != 0 && read(code, e)
 	})
+}
+
+// restricted reports whether msg, of an error with code 1811, is the whole text a
+// driver gives when a foreign key with RESTRICT refuses a statement: that of
+// mattn/go-sqlite3, modernc.org/sqlite or ncruces/go-sqlite3, in this order. A
+// trigger that raises exactly SQLite's own text can't be told from one.
+func restricted(msg string) bool {
+	switch msg {
+	case "FOREIGN KEY constraint failed",
+		"constraint failed: FOREIGN KEY constraint failed (1811)",
+		"sqlite3: constraint failed: FOREIGN KEY constraint failed":
+		return true
+	}
+
+	return false
 }
 
 // fromDriver reports whether t, or what it points to, is of a package named after
