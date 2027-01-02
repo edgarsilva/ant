@@ -42,11 +42,14 @@ type Store interface {
 
 // folders is the default Source: versions and code folders in a file system.
 type folders struct {
-	fsys     fs.FS
-	versions string
-	code     string
-	parse    func(string) (string, string, bool)
-	dir      string // the folder on disk fsys reads, or "" for another file system
+	fsys                 fs.FS
+	versions             string
+	code                 string
+	parse                func(string) (string, string, bool)
+	dir                  string // the folder on disk fsys reads, or "" for another file system
+	embeddedRoot         string // the path to fsys within Config.FS
+	defaultDirFS         fs.FS  // Config.FS before selecting a dialect with no configured Dir
+	configurableVersions bool
 }
 
 // FS returns a read-only Source over a file system, such as an embed.FS, that
@@ -61,12 +64,26 @@ type folders struct {
 // version. Folders whose name starts with a dot or an underscore are left out,
 // as go:embed leaves them out.
 func FS(fsys fs.FS) Source {
-	return folders{fsys, "versions", "code", parseFile, ""}
+	return folders{
+		fsys:     fsys,
+		versions: "versions",
+		code:     "code",
+		parse:    parseFile,
+	}
 }
 
 // Dir returns a Store over a folder on disk with the same layout as FS.
 func Dir(path string) Store {
-	return disk{folders{os.DirFS(path), "versions", "code", parseFile, path}, path}
+	return disk{
+		folders{
+			fsys:     os.DirFS(path),
+			versions: "versions",
+			code:     "code",
+			parse:    parseFile,
+			dir:      path,
+		},
+		path,
+	}
 }
 
 // noFolderError is a versions folder that is not there. Only the commands that
@@ -85,10 +102,7 @@ func (e *noFolderError) Unwrap() error { return fs.ErrNotExist }
 // noFolder says where the versions folder was looked for.
 func (f folders) noFolder() error {
 	if f.dir == "" {
-		return &noFolderError{
-			f.versions + " in the file system",
-			`; with //go:embed migrations, set Config.Dir to "migrations"`,
-		}
+		return f.noEmbeddedFolder()
 	}
 
 	cwd, err := os.Getwd()
@@ -103,6 +117,61 @@ func (f folders) noFolder() error {
 			cwd,
 		),
 	}
+}
+
+func (f folders) noEmbeddedFolder() error {
+	versions := path.Join(f.embeddedRoot, f.versions)
+	missing := &noFolderError{at: versions + " in the file system"}
+
+	if f.defaultDirFS != nil {
+		parent := path.Join("migrations", f.embeddedRoot)
+		nested := path.Join(parent, f.versions)
+
+		if info, err := fs.Stat(f.defaultDirFS, nested); err == nil && info.IsDir() {
+			missing.hint = `; with //go:embed migrations, set Config.Dir to "migrations"`
+
+			return missing
+		}
+
+		if name := firstVersionedSQL(f.defaultDirFS, parent); name != "" {
+			missing.hint = fmt.Sprintf(
+				`; found %s. Move versioned SQL files to %s, embed that folder, and set Config.Dir to "migrations"`,
+				path.Join(parent, name),
+				nested,
+			)
+
+			return missing
+		}
+	}
+
+	if name := firstVersionedSQL(f.fsys, "."); name != "" {
+		missing.hint = fmt.Sprintf(
+			"; found %s. Move versioned SQL files to %s and embed that folder",
+			path.Join(f.embeddedRoot, name),
+			versions,
+		)
+
+		if f.configurableVersions {
+			missing.hint += `, or set Config.VersionsDir to "."`
+		}
+	}
+
+	return missing
+}
+
+func firstVersionedSQL(fsys fs.FS, dir string) string {
+	entries, _ := fs.ReadDir(fsys, dir)
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".sql") ||
+			strings.HasSuffix(name, ".down.sql") {
+			continue
+		}
+
+		return name
+	}
+
+	return ""
 }
 
 // creating is a Source whose missing versions folder is an empty one, for the
@@ -268,6 +337,17 @@ func (c Config) source() (Source, error) {
 		return c.Source, nil
 	case c.FS != nil:
 		fsys := c.FS
+		dir := c.Dir
+
+		if c.PerDialect {
+			dir = path.Dir(dir)
+		}
+
+		var defaultDirFS fs.FS
+
+		if dir == "" || dir == "." {
+			defaultDirFS = c.FS
+		}
 
 		if c.Dir != "" && c.Dir != "." {
 			sub, err := fs.Sub(fsys, c.Dir)
@@ -278,14 +358,37 @@ func (c Config) source() (Source, error) {
 			fsys = sub
 		}
 
-		return folders{fsys, c.VersionsDir, c.CodeDir, c.Parse, ""}, nil
+		return folders{
+			fsys:                 fsys,
+			versions:             c.VersionsDir,
+			code:                 c.CodeDir,
+			parse:                c.Parse,
+			embeddedRoot:         c.Dir,
+			defaultDirFS:         defaultDirFS,
+			configurableVersions: true,
+		}, nil
 	case c.Embedded != nil:
 		if _, err := os.Stat(c.Dir); errors.Is(err, fs.ErrNotExist) {
-			return folders{c.Embedded, c.VersionsDir, c.CodeDir, c.Parse, ""}, nil
+			return folders{
+				fsys:                 c.Embedded,
+				versions:             c.VersionsDir,
+				code:                 c.CodeDir,
+				parse:                c.Parse,
+				configurableVersions: true,
+			}, nil
 		}
 	}
 
-	return disk{folders{os.DirFS(c.Dir), c.VersionsDir, c.CodeDir, c.Parse, c.Dir}, c.Dir}, nil
+	return disk{
+		folders{
+			fsys:     os.DirFS(c.Dir),
+			versions: c.VersionsDir,
+			code:     c.CodeDir,
+			parse:    c.Parse,
+			dir:      c.Dir,
+		},
+		c.Dir,
+	}, nil
 }
 
 // store returns the configured Source, for commands that write.

@@ -5,7 +5,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -20,6 +22,77 @@ import (
 	"github.com/skudra-go/ant/dialect/sqlserver"
 	"github.com/skudra-go/ant/schema"
 )
+
+func TestMissingVersionFolderWithSQLAtRoot(t *testing.T) {
+	for _, dir := range []string{".", "migrations"} {
+		t.Run(dir, func(t *testing.T) {
+			file := path.Join(dir, "0001_init.up.sql")
+			config := Config{
+				FS: fstest.MapFS{
+					file: {Data: []byte("CREATE TABLE embedded (id bigint PRIMARY KEY);")},
+				},
+				Dir: dir,
+			}
+			source, err := config.resolve("sqlite").source()
+			require.NoError(t, err)
+
+			_, err = source.List(t.Context())
+			require.ErrorIs(t, err, fs.ErrNotExist)
+			require.ErrorContains(t, err, "no migrations folder at "+path.Join(dir, "versions"))
+			require.ErrorContains(t, err, file)
+			require.ErrorContains(t, err, "Config.VersionsDir")
+		})
+	}
+}
+
+func TestMissingVersionFolderSuggestsEmbeddedParent(t *testing.T) {
+	for _, tc := range []struct {
+		file       string
+		perDialect bool
+		want       string
+	}{
+		{"migrations/versions/0001_init.up.sql", false, `set Config.Dir to "migrations"`},
+		{"migrations/0001_init.up.sql", false, "migrations/0001_init.up.sql"},
+		{"migrations/sqlite/versions/0001_init.up.sql", true, `set Config.Dir to "migrations"`},
+	} {
+		t.Run(tc.file, func(t *testing.T) {
+			config := Config{
+				FS:         fstest.MapFS{tc.file: {Data: []byte("SELECT 1;")}},
+				PerDialect: tc.perDialect,
+			}
+			source, err := config.resolve("sqlite").source()
+			require.NoError(t, err)
+
+			_, err = source.List(t.Context())
+			require.ErrorIs(t, err, fs.ErrNotExist)
+			require.ErrorContains(t, err, tc.want)
+			require.ErrorContains(t, err, `set Config.Dir to "migrations"`)
+
+			if tc.file == "migrations/0001_init.up.sql" {
+				require.ErrorContains(t, err, "migrations/versions")
+			}
+		})
+	}
+}
+
+func TestMissingVersionFolderWithCustomSource(t *testing.T) {
+	files := fstest.MapFS{"0001_init.up.sql": {Data: []byte("SELECT 1;")}}
+	_, err := FS(files).List(t.Context())
+	require.ErrorIs(t, err, fs.ErrNotExist)
+	require.ErrorContains(t, err, "Move versioned SQL files to versions")
+	require.NotContains(t, err.Error(), "Config.VersionsDir")
+}
+
+func TestMissingVersionFolderWithoutVersionedSQL(t *testing.T) {
+	files := fstest.MapFS{
+		"0001_init.down.sql": {Data: []byte("DROP TABLE example;")},
+		"notes.txt":          {Data: []byte("notes")},
+		"other/init.sql":     {Data: []byte("SELECT 1;")},
+	}
+	_, err := FS(files).List(t.Context())
+	require.ErrorIs(t, err, fs.ErrNotExist)
+	require.EqualError(t, err, "ant: no migrations folder at versions in the file system")
+}
 
 func TestCompareVersions(t *testing.T) {
 	require.Negative(t, compareVersions("9", "10"), "numbers, not text")
