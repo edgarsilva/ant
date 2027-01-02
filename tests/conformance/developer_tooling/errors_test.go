@@ -46,3 +46,53 @@ func TestConformanceErrors(t *testing.T) {
 		require.True(t, ant.IsForeignKeyViolation(err), "%v", err)
 	})
 }
+
+// Shelf can't be deleted while it has a Binder.
+type Shelf struct {
+	ID      int64
+	Binders []Binder
+}
+
+func (Shelf) Configure(b *ant.ModelBuilder[Shelf]) {
+	b.HasMany(&Shelves.Binders).ForeignKey(&Binders.ShelfID).OnDelete(ant.Restrict)
+}
+
+// Binder stands on a Shelf.
+type Binder struct {
+	ID      int64
+	ShelfID int64
+}
+
+var (
+	Shelves = ant.Fields[Shelf]()
+	Binders = ant.Fields[Binder]()
+)
+
+type ShelfDB struct {
+	ant.Context
+	Shelves ant.Table[Shelf]
+	Binders ant.Table[Binder]
+}
+
+// A delete that ON DELETE RESTRICT refuses is a foreign key violation, as the
+// insert of a child with no parent is (#916).
+func TestConformanceRestrictedDelete(t *testing.T) {
+	testdb.ForEach(t, func(t *testing.T, target testdb.Target) {
+		ctx := t.Context()
+
+		db, err := ant.Open[ShelfDB](ctx, target.Dialect, target.DSN)
+		require.NoError(t, err)
+		t.Cleanup(func() { db.Close() })
+		require.NoError(t, db.EnsureCreated(ctx))
+
+		shelf := &Shelf{}
+		require.NoError(t, db.Shelves.Insert(ctx, shelf))
+		require.NoError(t, db.Binders.Insert(ctx, &Binder{ShelfID: shelf.ID}))
+
+		err = db.Shelves.DeleteByID(ctx, shelf.ID)
+		require.Error(t, err)
+		require.True(t, ant.IsForeignKeyViolation(err), "%v", err)
+		require.Equal(t, ant.KindConflict, ant.KindOf(err), "%v", err)
+		require.Equal(t, "23503", ant.SQLState(err), "%v", err)
+	})
+}
