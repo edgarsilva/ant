@@ -30,10 +30,15 @@ type Note struct {
 	Score    int
 }
 
-// Configure gives the constraints names to compare with.
-func (n *Note) Configure(b *ant.ModelBuilder[Note]) {
+// Configure gives the constraints names to compare with, and keeps a Parent that
+// has notes.
+func (Note) Configure(b *ant.ModelBuilder[Note]) {
+	b.BelongsTo(&Notes.Parent).ForeignKey(&Notes.ParentID).OnDelete(ant.Restrict)
 	b.Check("score_not_negative", "score >= 0")
 }
+
+// Notes names Note's columns.
+var Notes = ant.Fields[Note]()
 
 // DB holds both.
 type DB struct {
@@ -119,6 +124,7 @@ func failures(t *testing.T, target testdb.Target, driver string) {
 	}{
 		{"unique", insert(own, "'first'", "0"), "23505", ant.KindConflict, ant.IsUniqueViolation},
 		{"foreign key", insert("999", "'b'", "0"), "23503", ant.KindConflict, ant.IsForeignKeyViolation},
+		{"restricted delete", "DELETE FROM parents", "23503", ant.KindConflict, ant.IsForeignKeyViolation},
 		{"not null", insert(own, "NULL", "0"), "23502", ant.KindInvalid, ant.IsNotNullViolation},
 		{"check", insert(own, "'c'", "-1"), "23514", ant.KindInvalid, ant.IsCheckViolation},
 		{"missing table", "DELETE FROM missing", "42P01", ant.KindInternal, nil},
@@ -154,11 +160,36 @@ func failures(t *testing.T, target testdb.Target, driver string) {
 				require.Contains(t, name, "name")
 			case tc.name == "foreign key" && target.Name != "sqlite":
 				require.Contains(t, name, "parent")
+			case tc.name == "restricted delete" && target.Name != "sqlite":
+				require.Contains(t, name, "parent")
 			}
 		})
 	}
 
+	if target.Name == "sqlite" {
+		t.Run("trigger", func(t *testing.T) { trigger(t, db) })
+	}
+
 	t.Run("locked", func(t *testing.T) { locked(t, target, db) })
+}
+
+// trigger fails with an app's own text, which holds SQLite's for a foreign key and
+// has the code of one with RESTRICT (#916).
+func trigger(t *testing.T, db *DB) {
+	t.Helper()
+
+	ctx := t.Context()
+
+	_, err := ant.Raw[int](db, `CREATE TRIGGER notes_kept BEFORE DELETE ON notes
+		BEGIN SELECT RAISE(ABORT, 'FOREIGN KEY constraint failed during page cleanup'); END`).Exec(ctx)
+	require.NoError(t, err)
+
+	_, err = ant.Raw[int](db, "DELETE FROM notes").Exec(ctx)
+	require.ErrorContains(t, err, "during page cleanup")
+	t.Logf("%T: %v", err, err)
+	require.Empty(t, ant.SQLState(err))
+	require.Equal(t, ant.KindInternal, ant.KindOf(err))
+	require.False(t, ant.IsForeignKeyViolation(err))
 }
 
 // locked asks for a row that another transaction holds, or on SQLite for the
