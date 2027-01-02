@@ -2,11 +2,11 @@
 id: 92
 title: "Tracked values compare as stored"
 area: tracking
-status: active
+status: amended
 tags: [change-tracking, Snapshot, nan, time, deepequal, valuer, UnixTime, SaveChanges]
 issues: []
 related: []
-changed_by: []
+changed_by: [367]
 code: [internal/track/snapshot.go, internal/track/track.go, internal/meta/meta.go]
 tests: [internal/track/track_test.go, tests/features/change_tracking/probes_test.go]
 ---
@@ -14,6 +14,8 @@ tests: [internal/track/track_test.go, tests/features/change_tracking/probes_test
 # 92. Tracked values compare as stored
 
 **In short:** Change tracking compares with DeepEqual except NaN equals NaN and equal instants match in any zone, so unchanged rows write nothing.
+
+> **Amended by [367](367-a-tracked-date-has-changed-when-its-day-has.md).** A column declared `date` is compared by the day it stores, not by the instant of its time.
 
 ## Decision
 

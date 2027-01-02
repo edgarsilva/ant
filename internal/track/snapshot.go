@@ -13,6 +13,7 @@ import (
 	"unsafe"
 
 	"github.com/skudra-go/ant/internal/meta"
+	"github.com/skudra-go/ant/internal/valuer"
 )
 
 // snapshotOf copies the columns of entity into a snapshot of the model's
@@ -290,6 +291,66 @@ func sameStored(a, b reflect.Value) bool {
 	y, ok := storedValue(b)
 
 	return ok && sameValue(reflect.ValueOf(x), reflect.ValueOf(y))
+}
+
+// sameDay reports whether a and b show the same day.
+func sameDay(a, b time.Time) bool { return valuer.DayOf(a).Equal(valuer.DayOf(b)) }
+
+// sameDate is sameValue for a column declared date, which compares as it is
+// stored: a time by the day it shows, NULL as NULL whatever time is left in it,
+// and any other driver.Valuer by what it gives. If that is a time, it may be
+// stored as its day in UTC, so it is the same only at the same instant too.
+func sameDate(a, b reflect.Value) bool {
+	if !a.IsValid() || !b.IsValid() || a.Type() != b.Type() {
+		return sameValue(a, b)
+	}
+
+	if x, y, ok := times(a, b); ok {
+		return sameDay(x, y)
+	}
+
+	switch a.Type() {
+	case reflect.TypeFor[sql.NullTime](),
+		reflect.TypeFor[sql.Null[time.Time]](),
+		reflect.TypeFor[sql.Null[*time.Time]]():
+		held, valid := a.Field(0), a.Field(1).Bool()
+		if !valid || !b.Field(1).Bool() {
+			return valid == b.Field(1).Bool()
+		}
+
+		return sameDate(held, b.Field(0))
+	}
+
+	if a.Kind() == reflect.Pointer || a.Kind() == reflect.Interface {
+		if a.IsNil() || b.IsNil() {
+			return a.IsNil() == b.IsNil()
+		}
+
+		return sameDate(a.Elem(), b.Elem())
+	}
+
+	if x, ok := storedValue(a); ok {
+		y, ok := storedValue(b)
+		if !ok {
+			return false
+		}
+
+		stored, other := reflect.ValueOf(x), reflect.ValueOf(y)
+
+		return sameValue(stored, other) && sameDate(stored, other)
+	}
+
+	if a.Kind() == reflect.Slice && a.IsNil() == b.IsNil() && a.Len() == b.Len() {
+		for i := range a.Len() {
+			if !sameDate(a.Index(i), b.Index(i)) {
+				return false
+			}
+		}
+
+		return true
+	}
+
+	return sameValue(a, b)
 }
 
 var (
@@ -584,6 +645,13 @@ func equalAt(f *meta.Field, x, y unsafe.Pointer) bool {
 	}
 
 	c := (func(a, b unsafe.Pointer) bool)(comparerFor(f.Type))
+
+	if f.IsDate() {
+		c = func(a, b unsafe.Pointer) bool {
+			return sameDate(reflect.NewAt(f.Type, a).Elem(), reflect.NewAt(f.Type, b).Elem())
+		}
+	}
+
 	f.Comparer.Store(&c)
 
 	return c(x, y)
