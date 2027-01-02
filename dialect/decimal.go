@@ -4,8 +4,9 @@ import (
 	"database/sql/driver"
 	"fmt"
 	"reflect"
-	"strconv"
 	"strings"
+
+	"github.com/skudra-go/ant/internal/valuer"
 )
 
 // RangeError is a value the database would not store as it is, refused before
@@ -51,12 +52,12 @@ func exactDecimal(v any, digits int) any {
 		return v
 	}
 
-	valuer, ok := rv.Interface().(driver.Valuer)
+	held, ok := rv.Interface().(driver.Valuer)
 	if !ok {
 		return v
 	}
 
-	value, err := valuer.Value()
+	value, err := held.Value()
 	if err != nil {
 		return failed{err}
 	}
@@ -66,7 +67,7 @@ func exactDecimal(v any, digits int) any {
 		return v
 	}
 
-	if n := significant(text); n > digits {
+	if n := valuer.SignificantDigits(text); n > digits {
 		return failed{&RangeError{
 			fmt.Sprintf(
 				"ant: a decimal with %d significant digits is more than this database keeps exactly (%d): "+
@@ -100,26 +101,4 @@ func pointedAt(rv reflect.Value) reflect.Value {
 	}
 
 	return rv
-}
-
-// significant returns how many significant digits the decimal text has, or 0
-// for a whole number that int64 holds, which is stored exactly.
-func significant(text string) int {
-	whole, fraction, _ := strings.Cut(text, ".")
-	fraction = strings.TrimRight(fraction, "0")
-
-	if fraction == "" {
-		if _, err := strconv.ParseInt(whole, 10, 64); err == nil {
-			return 0
-		}
-	}
-
-	whole = strings.TrimLeft(strings.TrimLeft(whole, "+-"), "0")
-	digits := whole + fraction
-
-	if whole == "" {
-		digits = strings.TrimLeft(fraction, "0")
-	}
-
-	return len(digits)
 }
