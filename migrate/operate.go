@@ -242,8 +242,19 @@ func (e *engine) reset(
 	}
 
 	err = e.locked(ctx, func(conn *sql.Conn) error {
-		if _, err := e.catalog(ctx); err != nil {
+		c, err := e.catalog(ctx)
+		if err != nil {
 			return err
+		}
+
+		for _, entry := range e.entries(c, nil) {
+			if !runs(entry) || entry.migration == nil {
+				continue
+			}
+
+			if _, err := e.check(*entry.migration); err != nil {
+				return err
+			}
 		}
 
 		wiped := slices.Concat([]string{""}, schemas)
