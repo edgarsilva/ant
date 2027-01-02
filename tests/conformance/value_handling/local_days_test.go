@@ -216,6 +216,87 @@ func TestLocalDays(t *testing.T) {
 	})
 }
 
+// updateCount counts the UPDATE statements a context sends.
+type updateCount struct{ n int }
+
+func (c *updateCount) Before(ctx context.Context, s *ant.Statement) (context.Context, error) {
+	if strings.HasPrefix(s.SQL, "UPDATE") {
+		c.n++
+	}
+
+	return ctx, nil
+}
+
+func (*updateCount) After(context.Context, *ant.Statement, ant.Outcome) {}
+
+// A tracked date has changed when the day it shows has, though it is the same
+// instant in another zone, and has not when only its clock has (#917).
+func TestTrackedDayInAnotherZone(t *testing.T) {
+	testdb.ForEach(t, func(t *testing.T, target testdb.Target) {
+		third := time.Date(2026, 1, 3, 0, 0, 0, 0, time.UTC)
+		second := third.In(time.FixedZone("UTC-5", -5*60*60))
+		noon := time.Date(2026, 1, 2, 12, 0, 0, 0, east)
+
+		for name, load := range map[string]func(context.Context, *TripDB) ([]*Trip, error){
+			"one by one": func(ctx context.Context, db *TripDB) ([]*Trip, error) {
+				one, err := db.Trips.Find(ctx, int64(1))
+				if err != nil {
+					return nil, err
+				}
+
+				two, err := db.Trips.Find(ctx, int64(2))
+
+				return []*Trip{one, two}, err
+			},
+			"at once": func(ctx context.Context, db *TripDB) ([]*Trip, error) {
+				return db.Trips.OrderBy(&Trips.ID).All(ctx)
+			},
+		} {
+			for field, set := range map[string]func(*Trip, time.Time){
+				"day":   func(trip *Trip, at time.Time) { trip.Day = at },
+				"maybe": func(trip *Trip, at time.Time) { trip.Maybe = &at },
+				"opt":   func(trip *Trip, at time.Time) { trip.Opt.V = at },
+				"old":   func(trip *Trip, at time.Time) { trip.Old.Time = at },
+			} {
+				t.Run(name+"/"+field, func(t *testing.T) {
+					ctx := t.Context()
+					writes := &updateCount{}
+					db := openTrips(
+						t,
+						target,
+						ant.WithTracking(true),
+						ant.WithInterceptor(writes),
+					)
+
+					plain := openTrips(t, target)
+
+					_, err := plain.Trips.Where(ant.Gt(&Trips.ID, 0)).Delete(ctx)
+					require.NoError(t, err)
+
+					_, err = plain.Trips.InsertMany(
+						ctx,
+						[]*Trip{newTrip(1, third), newTrip(2, third)},
+					)
+					require.NoError(t, err)
+
+					trips, err := load(ctx, db)
+					require.NoError(t, err)
+					require.Len(t, trips, 2)
+
+					set(trips[1], second)
+					require.NoError(t, db.SaveChanges(ctx))
+					requireDay(t, target, "SELECT "+field+" FROM trips WHERE id = 2")
+					require.Equal(t, 1, writes.n)
+
+					set(trips[1], noon)
+					require.NoError(t, db.SaveChanges(ctx))
+					require.Equal(t, 1, writes.n, "the same day at another time")
+				})
+			}
+		}
+	})
+}
+
 // A day that is a key finds its row, whichever call the key goes through.
 func TestLocalDayAsAKey(t *testing.T) {
 	testdb.ForEach(t, func(t *testing.T, target testdb.Target) {
