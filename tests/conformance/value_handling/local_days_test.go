@@ -11,6 +11,7 @@ import (
 
 	"github.com/skudra-go/ant"
 	"github.com/skudra-go/ant/internal/testdb"
+	"github.com/skudra-go/ant/internal/track"
 )
 
 // requireDay checks that the one value query reads, past ant, is 2 January 2026,
@@ -273,15 +274,17 @@ func TestTrackedDayInAnotherZone(t *testing.T) {
 					_, err := plain.Trips.Where(ant.Gt(&Trips.ID, 0)).Delete(ctx)
 					require.NoError(t, err)
 
-					_, err = plain.Trips.InsertMany(
-						ctx,
-						[]*Trip{newTrip(1, third), newTrip(2, third)},
-					)
+					stored := make([]*Trip, track.PostponeMin)
+					for i := range stored {
+						stored[i] = newTrip(int64(i+1), third)
+					}
+
+					_, err = plain.Trips.InsertMany(ctx, stored)
 					require.NoError(t, err)
 
 					trips, err := load(ctx, db)
 					require.NoError(t, err)
-					require.Len(t, trips, 2)
+					require.GreaterOrEqual(t, len(trips), 2)
 
 					set(trips[1], second)
 					require.NoError(t, db.SaveChanges(ctx))
@@ -294,6 +297,47 @@ func TestTrackedDayInAnotherZone(t *testing.T) {
 				})
 			}
 		}
+	})
+}
+
+// Closure holds several days in one column, which only PostgreSQL has.
+type Closure struct {
+	ID   int64
+	Days []time.Time
+}
+
+func (Closure) Configure(b *ant.ModelBuilder[Closure]) {
+	b.Column(&Closures.Days).Type("date[]")
+}
+
+var Closures = ant.Fields[Closure]()
+
+type ClosureDB struct {
+	ant.Context
+	Closures ant.Table[Closure]
+}
+
+// The days of an array compare as a single one does (#917).
+func TestTrackedDaysInAnArray(t *testing.T) {
+	testdb.ForOnly(t, []string{"postgres"}, func(t *testing.T, target testdb.Target) {
+		ctx := t.Context()
+
+		db, err := ant.Open[ClosureDB](ctx, target.Dialect, target.DSN, ant.WithTracking(true))
+		require.NoError(t, err)
+		t.Cleanup(func() { db.Close() })
+		require.NoError(t, db.EnsureCreated(ctx))
+
+		third := time.Date(2026, 1, 3, 0, 0, 0, 0, time.UTC)
+		added := &Closure{Days: []time.Time{third}}
+		require.NoError(t, db.Closures.Insert(ctx, added))
+
+		closure, err := db.Closures.Find(ctx, added.ID)
+		require.NoError(t, err)
+
+		closure.Days[0] = third.In(time.FixedZone("UTC-5", -5*60*60))
+
+		require.NoError(t, db.SaveChanges(ctx))
+		requireDay(t, target, "SELECT days[1] FROM closures")
 	})
 }
 

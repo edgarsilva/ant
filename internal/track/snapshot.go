@@ -13,6 +13,7 @@ import (
 	"unsafe"
 
 	"github.com/skudra-go/ant/internal/meta"
+	"github.com/skudra-go/ant/internal/valuer"
 )
 
 // snapshotOf copies the columns of entity into a snapshot of the model's
@@ -223,7 +224,7 @@ func rescan(v reflect.Value) (reflect.Value, bool) {
 		return reflect.Value{}, false
 	}
 
-	return out, sameFields(v, out) || sameStored(v, out)
+	return out, sameFields(v, out, sameInstant) || sameStored(v, out, sameInstant)
 }
 
 // scanned returns a new t that scanned a value a driver.Valuer gave. Bytes are
@@ -280,8 +281,25 @@ func storedValue(v reflect.Value) (driver.Value, bool) {
 	return stored, err == nil
 }
 
+// sameTime reports whether two times are the same value of a column.
+type sameTime func(a, b time.Time) bool
+
+func sameInstant(a, b time.Time) bool { return a.Equal(b) }
+
+// sameDay is sameTime for a column declared date, which holds the day a time shows.
+func sameDay(a, b time.Time) bool { return valuer.DayOf(a).Equal(valuer.DayOf(b)) }
+
+// timesOf returns how the times in f compare.
+func timesOf(f *meta.Field) sameTime {
+	if f.IsDate() {
+		return sameDay
+	}
+
+	return sameInstant
+}
+
 // sameStored reports whether a and b store the same value.
-func sameStored(a, b reflect.Value) bool {
+func sameStored(a, b reflect.Value, equal sameTime) bool {
 	x, ok := storedValue(a)
 	if !ok {
 		return false
@@ -289,7 +307,7 @@ func sameStored(a, b reflect.Value) bool {
 
 	y, ok := storedValue(b)
 
-	return ok && sameValue(reflect.ValueOf(x), reflect.ValueOf(y))
+	return ok && sameValue(reflect.ValueOf(x), reflect.ValueOf(y), equal)
 }
 
 var (
@@ -365,7 +383,7 @@ func buildComparer(t reflect.Type) comparer {
 	}
 
 	return func(a, b unsafe.Pointer) bool {
-		return sameValue(reflect.NewAt(t, a).Elem(), reflect.NewAt(t, b).Elem())
+		return sameValue(reflect.NewAt(t, a).Elem(), reflect.NewAt(t, b).Elem(), sameInstant)
 	}
 }
 
@@ -374,9 +392,9 @@ func buildComparer(t reflect.Type) comparer {
 func sameFloat(a, b float64) bool { return a == b || a != a && b != b }
 
 // sameValue is reflect.DeepEqual as change tracking needs it: a NaN is the same
-// as a NaN, and a time is the same as another at that instant, in any zone, as
-// in a time.Time field. Nil and empty differ, as NULL and empty do.
-func sameValue(a, b reflect.Value) bool {
+// as a NaN, and times are the same as equal says: at one instant, in any zone, or
+// on one day for a date. Nil and empty differ, as NULL and empty do.
+func sameValue(a, b reflect.Value, equal sameTime) bool {
 	if a.IsValid() != b.IsValid() {
 		return false
 	}
@@ -390,7 +408,7 @@ func sameValue(a, b reflect.Value) bool {
 	}
 
 	if x, y, ok := times(a, b); ok {
-		return x.Equal(y)
+		return equal(x, y)
 	}
 
 	switch a.Kind() {
@@ -409,13 +427,13 @@ func sameValue(a, b reflect.Value) bool {
 			return (*big.Int)(a.UnsafePointer()).Cmp((*big.Int)(b.UnsafePointer())) == 0
 		}
 
-		return sameValue(a.Elem(), b.Elem())
+		return sameValue(a.Elem(), b.Elem(), equal)
 	case reflect.Interface:
 		if a.IsNil() || b.IsNil() {
 			return a.IsNil() == b.IsNil()
 		}
 
-		return sameValue(a.Elem(), b.Elem())
+		return sameValue(a.Elem(), b.Elem(), equal)
 	case reflect.Slice:
 		if a.IsNil() != b.IsNil() || a.Len() != b.Len() {
 			return false
@@ -429,7 +447,7 @@ func sameValue(a, b reflect.Value) bool {
 		fallthrough
 	case reflect.Array:
 		for i := range a.Len() {
-			if !sameValue(a.Index(i), b.Index(i)) {
+			if !sameValue(a.Index(i), b.Index(i), equal) {
 				return false
 			}
 		}
@@ -442,7 +460,7 @@ func sameValue(a, b reflect.Value) bool {
 
 		for iter := a.MapRange(); iter.Next(); {
 			other := b.MapIndex(iter.Key())
-			if !other.IsValid() || !sameValue(iter.Value(), other) {
+			if !other.IsValid() || !sameValue(iter.Value(), other, equal) {
 				return false
 			}
 		}
@@ -452,7 +470,7 @@ func sameValue(a, b reflect.Value) bool {
 		// The fields come first: they are quicker to compare than what the value
 		// stores, which can also differ between two calls. But an empty map that
 		// was scanned from nothing may be nil, and is no change.
-		return sameFields(a, b) || meta.Opaque(a.Type()) && sameStored(a, b)
+		return sameFields(a, b, equal) || meta.Opaque(a.Type()) && sameStored(a, b, equal)
 	case reflect.Func, reflect.Chan, reflect.UnsafePointer:
 		return a.Pointer() == b.Pointer()
 	case reflect.Bool:
@@ -471,9 +489,9 @@ func sameValue(a, b reflect.Value) bool {
 	return false
 }
 
-func sameFields(a, b reflect.Value) bool {
+func sameFields(a, b reflect.Value, equal sameTime) bool {
 	for i := range a.NumField() {
-		if !sameValue(a.Field(i), b.Field(i)) {
+		if !sameValue(a.Field(i), b.Field(i), equal) {
 			return false
 		}
 	}
@@ -584,6 +602,17 @@ func equalAt(f *meta.Field, x, y unsafe.Pointer) bool {
 	}
 
 	c := (func(a, b unsafe.Pointer) bool)(comparerFor(f.Type))
+
+	if f.IsDate() {
+		c = func(a, b unsafe.Pointer) bool {
+			return sameValue(
+				reflect.NewAt(f.Type, a).Elem(),
+				reflect.NewAt(f.Type, b).Elem(),
+				sameDay,
+			)
+		}
+	}
+
 	f.Comparer.Store(&c)
 
 	return c(x, y)

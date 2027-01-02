@@ -321,10 +321,14 @@ func (b *batch) clean() bool {
 		})
 	}
 
-	list, left, plain := -1, 0, make([]bool, len(layout.Fields))
+	list, left := -1, 0
+
+	sameTimes := make([]sameTime, len(layout.Fields))
 
 	for j, f := range layout.Fields {
-		plain[j] = f.Type != timeType
+		if f.Type == timeType {
+			sameTimes[j] = timesOf(f)
+		}
 	}
 
 	return b.each(func(i int, entity unsafe.Pointer) bool {
@@ -342,7 +346,7 @@ func (b *batch) clean() bool {
 		for j, f := range layout.Fields {
 			now, was := unsafe.Add(entity, f.Offset), unsafe.Add(row, layout.PackedOffsets[j])
 
-			if plain[j] {
+			if sameTimes[j] == nil {
 				if !equalAt(f, now, was) {
 					return false
 				}
@@ -353,7 +357,7 @@ func (b *batch) clean() bool {
 			then := unpackTime(*(*int64)(was), b.zones[times])
 			times++
 
-			if f.Equal == nil && !(*time.Time)(now).Equal(then) ||
+			if f.Equal == nil && !sameTimes[j](*(*time.Time)(now), then) ||
 				f.Equal != nil && !equalTime(f, now, then) {
 				return false
 			}
