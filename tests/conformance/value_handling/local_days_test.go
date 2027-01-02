@@ -3,6 +3,8 @@ package value_handling
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -321,23 +323,270 @@ type ClosureDB struct {
 func TestTrackedDaysInAnArray(t *testing.T) {
 	testdb.ForOnly(t, []string{"postgres"}, func(t *testing.T, target testdb.Target) {
 		ctx := t.Context()
+		writes := &updateCount{}
 
-		db, err := ant.Open[ClosureDB](ctx, target.Dialect, target.DSN, ant.WithTracking(true))
+		db, err := ant.Open[ClosureDB](ctx, target.Dialect, target.DSN, ant.WithInterceptor(writes))
 		require.NoError(t, err)
 		t.Cleanup(func() { db.Close() })
 		require.NoError(t, db.EnsureCreated(ctx))
 
 		third := time.Date(2026, 1, 3, 0, 0, 0, 0, time.UTC)
-		added := &Closure{Days: []time.Time{third}}
-		require.NoError(t, db.Closures.Insert(ctx, added))
 
-		closure, err := db.Closures.Find(ctx, added.ID)
+		stored := make([]*Closure, track.PostponeMin)
+		for i := range stored {
+			stored[i] = &Closure{Days: []time.Time{third}}
+		}
+
+		_, err = db.Closures.InsertMany(ctx, stored)
 		require.NoError(t, err)
 
-		closure.Days[0] = third.In(time.FixedZone("UTC-5", -5*60*60))
+		session := ant.Session(db)
+		closures, err := session.Closures.OrderBy(&Closures.ID).All(ctx)
+		require.NoError(t, err)
+		require.Len(t, closures, len(stored))
+		require.NotSame(t, stored[0], closures[0])
 
-		require.NoError(t, db.SaveChanges(ctx))
-		requireDay(t, target, "SELECT days[1] FROM closures")
+		closures[0].Days[0] = third.In(time.FixedZone("UTC-5", -5*60*60))
+
+		require.NoError(t, session.SaveChanges(ctx))
+		requireDay(t, target, "SELECT days[1] FROM closures ORDER BY id LIMIT 1")
+		require.Equal(t, 1, writes.n)
+
+		closures[0].Days[0] = time.Date(2026, 1, 2, 12, 0, 0, 0, east)
+
+		require.NoError(t, session.SaveChanges(ctx))
+		require.Equal(t, 1, writes.n, "the same day at another time")
+	})
+}
+
+// A date that is NULL has not changed when the time left in it has (#917).
+func TestTrackedNullDayKeepsNoTime(t *testing.T) {
+	testdb.ForEach(t, func(t *testing.T, target testdb.Target) {
+		ctx := t.Context()
+		writes := &updateCount{}
+		db := openTrips(t, target, ant.WithInterceptor(writes))
+		third := time.Date(2026, 1, 3, 0, 0, 0, 0, time.UTC)
+		require.NoError(t, db.Trips.Insert(ctx, newTrip(1, third)))
+
+		session := ant.Session(db)
+		trip, err := session.Trips.Find(ctx, int64(1))
+		require.NoError(t, err)
+
+		trip.Opt.Valid, trip.Old.Valid = false, false
+
+		require.NoError(t, session.SaveChanges(ctx))
+		require.Equal(t, 1, writes.n)
+
+		trip.Opt.V = third.In(time.FixedZone("UTC-5", -5*60*60))
+		trip.Old.Time = third.AddDate(0, 0, 5)
+
+		require.NoError(t, session.SaveChanges(ctx))
+		require.Equal(t, 1, writes.n)
+
+		trip.Opt.Valid = true
+
+		require.NoError(t, session.SaveChanges(ctx))
+		require.Equal(t, 2, writes.n)
+		requireDay(t, target, "SELECT opt FROM trips")
+	})
+}
+
+// UTCDay stores the day a time is in UTC, which is not always the day it shows.
+type UTCDay struct{ time.Time }
+
+func (d UTCDay) Value() (driver.Value, error) { return d.UTC().Format(time.DateOnly), nil }
+
+func (d *UTCDay) Scan(src any) error { return scanDay(&d.Time, src) }
+
+// UTCClock is UTCDay for a type that stores a time.
+type UTCClock struct{ At time.Time }
+
+func (d UTCClock) Value() (driver.Value, error) { return d.At.UTC(), nil }
+
+func (d *UTCClock) Scan(src any) error { return scanDay(&d.At, src) }
+
+// ShownDay stores the day a time shows.
+type ShownDay struct{ time.Time }
+
+func (d ShownDay) Value() (driver.Value, error) { return d.Format(time.DateOnly), nil }
+
+func (d *ShownDay) Scan(src any) error { return scanDay(&d.Time, src) }
+
+// OptionalDay is built on sql.NullTime, whose methods it has.
+type OptionalDay struct{ sql.NullTime }
+
+func scanDay(to *time.Time, src any) error {
+	switch v := src.(type) {
+	case time.Time:
+		*to = v
+
+		return nil
+	case []byte:
+		return scanDay(to, string(v))
+	case string:
+		day, err := time.Parse(time.DateOnly, v[:len(time.DateOnly)])
+		*to = day
+
+		return err
+	}
+
+	return fmt.Errorf("a day from %T", src)
+}
+
+// Deadline holds days in types that convert themselves.
+type Deadline struct {
+	ID    int64
+	UTC   UTCDay
+	Maybe *UTCDay
+	Clock UTCClock
+	Shown ShownDay
+	Opt   OptionalDay
+}
+
+func (Deadline) Configure(b *ant.ModelBuilder[Deadline]) {
+	b.Key(&Deadlines.ID).NotGenerated()
+	b.Column(&Deadlines.UTC).Type("date")
+	b.Column(&Deadlines.Maybe).Type("date")
+	b.Column(&Deadlines.Clock).Type("date")
+	b.Column(&Deadlines.Shown).Type("date")
+	b.Column(&Deadlines.Opt).Type("date")
+}
+
+var Deadlines = ant.Fields[Deadline]()
+
+// Roster is keyed by a day that converts itself.
+type Roster struct {
+	Day  UTCDay
+	Name string
+}
+
+func (Roster) Configure(b *ant.ModelBuilder[Roster]) {
+	b.Key(&Rosters.Day).NotGenerated()
+	b.Column(&Rosters.Day).Type("date")
+}
+
+var Rosters = ant.Fields[Roster]()
+
+type DeadlineDB struct {
+	ant.Context
+	Deadlines ant.Table[Deadline]
+	Rosters   ant.Table[Roster]
+}
+
+func openDeadlines(t *testing.T, target testdb.Target) *DeadlineDB {
+	t.Helper()
+
+	db, err := ant.Open[DeadlineDB](t.Context(), target.Dialect, target.DSN)
+	require.NoError(t, err)
+	t.Cleanup(func() { db.Close() })
+	require.NoError(t, db.EnsureCreated(t.Context()))
+
+	return db
+}
+
+func newDeadline(id int64, at time.Time) *Deadline {
+	return &Deadline{
+		ID:    id,
+		UTC:   UTCDay{at},
+		Maybe: &UTCDay{at},
+		Clock: UTCClock{at},
+		Shown: ShownDay{at},
+		Opt:   OptionalDay{sql.NullTime{Time: at, Valid: true}},
+	}
+}
+
+// SaveChanges stores the day Update does, also for a type that converts itself (#917).
+func TestTrackedDayOfAConverter(t *testing.T) {
+	testdb.ForEach(t, func(t *testing.T, target testdb.Target) {
+		ctx := t.Context()
+		db := openDeadlines(t, target)
+		west := time.FixedZone("UTC-5", -5*60*60)
+		second := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+
+		for name, at := range map[string]time.Time{
+			"the day it shows":  second.In(west),
+			"the day it is UTC": time.Date(2026, 1, 2, 23, 0, 0, 0, west),
+		} {
+			for _, load := range []string{"one by one", "at once"} {
+				t.Run(name+"/"+load, func(t *testing.T) {
+					_, err := db.Deadlines.Where(ant.Gt(&Deadlines.ID, 0)).Delete(ctx)
+					require.NoError(t, err)
+
+					stored := make([]*Deadline, track.PostponeMin)
+					for i := range stored {
+						stored[i] = newDeadline(int64(i+1), second)
+					}
+
+					_, err = db.Deadlines.InsertMany(ctx, stored)
+					require.NoError(t, err)
+
+					for field, set := range map[string]func(to, from *Deadline){
+						"utc":   func(to, from *Deadline) { to.UTC = from.UTC },
+						"maybe": func(to, from *Deadline) { to.Maybe = from.Maybe },
+						"clock": func(to, from *Deadline) { to.Clock = from.Clock },
+						"shown": func(to, from *Deadline) { to.Shown = from.Shown },
+						"opt":   func(to, from *Deadline) { to.Opt = from.Opt },
+					} {
+						session := ant.Session(db)
+
+						var saved *Deadline
+
+						if load == "at once" {
+							all, err := session.Deadlines.OrderBy(&Deadlines.ID).All(ctx)
+							require.NoError(t, err)
+
+							saved = all[0]
+						} else {
+							saved, err = session.Deadlines.Find(ctx, int64(1))
+							require.NoError(t, err)
+						}
+
+						set(saved, newDeadline(1, at))
+						require.NoError(t, session.SaveChanges(ctx))
+
+						updated, err := db.Deadlines.Find(ctx, int64(2))
+						require.NoError(t, err)
+						set(updated, newDeadline(2, at))
+						require.NoError(t, db.Deadlines.Update(ctx, updated))
+
+						var same bool
+
+						require.NoError(t, target.DB.QueryRowContext(
+							ctx,
+							"SELECT CASE WHEN a."+field+" = b."+field+" THEN 1 ELSE 0 END"+
+								" FROM deadlines a, deadlines b WHERE a.id = 1 AND b.id = 2",
+						).Scan(&same))
+
+						require.True(t, same, field)
+					}
+				})
+			}
+		}
+	})
+}
+
+// A key that stores another day is another key, whichever day it shows (#917).
+func TestTrackedDayOfAConverterAsAKey(t *testing.T) {
+	testdb.ForEach(t, func(t *testing.T, target testdb.Target) {
+		ctx := t.Context()
+		db := openDeadlines(t, target)
+		second := UTCDay{time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)}
+		third := UTCDay{time.Date(2026, 1, 3, 0, 0, 0, 0, time.UTC)}
+
+		require.NoError(t, db.Rosters.Insert(ctx, &Roster{Day: second, Name: "second"}))
+		require.NoError(t, db.Rosters.Insert(ctx, &Roster{Day: third, Name: "third"}))
+
+		session := ant.Session(db)
+		roster, err := session.Rosters.Find(ctx, second)
+		require.NoError(t, err)
+
+		roster.Day = UTCDay{time.Date(2026, 1, 2, 23, 0, 0, 0, time.FixedZone("UTC-5", -5*60*60))}
+		roster.Name = "changed"
+		require.ErrorIs(t, session.Rosters.Update(ctx, roster), ant.ErrKeyChanged)
+
+		kept, err := db.Rosters.Find(ctx, third)
+		require.NoError(t, err)
+		require.Equal(t, "third", kept.Name)
 	})
 }
 
