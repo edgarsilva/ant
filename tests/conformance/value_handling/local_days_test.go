@@ -398,12 +398,12 @@ func (d UTCDay) Value() (driver.Value, error) { return d.UTC().Format(time.DateO
 
 func (d *UTCDay) Scan(src any) error { return scanDay(&d.Time, src) }
 
-// UTCClock is UTCDay for a type that stores a time.
-type UTCClock struct{ At time.Time }
+// HeldClock gives its time in the zone it is held in, for the driver to convert.
+type HeldClock struct{ At time.Time }
 
-func (d UTCClock) Value() (driver.Value, error) { return d.At.UTC(), nil }
+func (d HeldClock) Value() (driver.Value, error) { return d.At, nil }
 
-func (d *UTCClock) Scan(src any) error { return scanDay(&d.At, src) }
+func (d *HeldClock) Scan(src any) error { return scanDay(&d.At, src) }
 
 // ShownDay stores the day a time shows.
 type ShownDay struct{ time.Time }
@@ -438,7 +438,7 @@ type Deadline struct {
 	ID    int64
 	UTC   UTCDay
 	Maybe *UTCDay
-	Clock UTCClock
+	Clock HeldClock
 	Shown ShownDay
 	Opt   OptionalDay
 }
@@ -489,7 +489,7 @@ func newDeadline(id int64, at time.Time) *Deadline {
 		ID:    id,
 		UTC:   UTCDay{at},
 		Maybe: &UTCDay{at},
-		Clock: UTCClock{at},
+		Clock: HeldClock{at},
 		Shown: ShownDay{at},
 		Opt:   OptionalDay{sql.NullTime{Time: at, Valid: true}},
 	}
