@@ -714,7 +714,11 @@ func Coalesce[V any](
 }
 
 func coalesce(column expression, fallback any) expression {
-	value := expression{node: qb.Param{Value: column.asDeclared(fallback)}}
+	value := expression{node: qb.Param{Value: fallback}}
+
+	if f := column.column; f != nil {
+		value.node = qb.Param{Value: asDay(f, fallback)}
+	}
 
 	return function("COALESCE", false, column, value).of(column.column)
 }
