@@ -140,7 +140,7 @@ func compare(field fieldPointer, op qb.Op, v any) Cond {
 		return Cond{err: err}
 	}
 
-	v = asDay(f, v)
+	v = asDeclared(f, v)
 
 	if f.Sensitive {
 		v = qb.Secret{V: v}
@@ -209,7 +209,7 @@ func membership(field fieldPointer, count int, value func(int) any, negate bool)
 			continue
 		}
 
-		v = asDay(f, v)
+		v = asDeclared(f, v)
 
 		if f.Sensitive {
 			v = qb.Secret{V: v}
@@ -353,7 +353,7 @@ func equality(field fieldPointer, v any, ne bool) Cond {
 		return Cond{err: err}
 	}
 
-	value := asDay(f, v)
+	value := asDeclared(f, v)
 
 	if f.Sensitive {
 		value = qb.Secret{V: value}
@@ -436,8 +436,8 @@ func between(field fieldPointer, low, high any) Cond {
 	return onField(f, model, func(c qb.Expr) qb.Cond {
 		return qb.Between{
 			Left: c,
-			Low:  qb.Param{Value: asDay(f, low)},
-			High: qb.Param{Value: asDay(f, high)},
+			Low:  qb.Param{Value: asDeclared(f, low)},
+			High: qb.Param{Value: asDeclared(f, high)},
 		}
 	})
 }

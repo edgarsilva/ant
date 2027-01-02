@@ -44,8 +44,14 @@ func (e expression) of(f *meta.Field) expression {
 	return e
 }
 
-// isDay reports whether e gives the values of a column declared date.
-func (e expression) isDay() bool { return e.column != nil && e.column.IsDate() }
+// asDeclared marks v, which e is compared with, as a value of the column e gives.
+func (e expression) asDeclared(v any) any {
+	if e.column == nil {
+		return v
+	}
+
+	return asDeclared(e.column, v)
+}
 
 // Col returns the expression for a column, or for a value inside an ant.JSON
 // column, as &Users.Meta.V.Address.City, read as its Go type (decision 217).
@@ -130,11 +136,11 @@ func (e expression) untyped() expression { return e }
 
 // compare compares e with v, a value of type t.
 func (e expression) compare(op qb.Op, v any, t reflect.Type) Cond {
-	if e.isDay() {
-		v = markDay(v)
-	}
-
-	node := qb.CompareValue(e.node, op, hidden(v, readsSensitive(e.node, e.refs)).Value)
+	node := qb.CompareValue(
+		e.node,
+		op,
+		hidden(e.asDeclared(v), readsSensitive(e.node, e.refs)).Value,
+	)
 	node.Decimal = valuer.IsDecimal(t)
 
 	return Cond{node: node, refs: e.refs, err: e.err}
@@ -708,12 +714,9 @@ func Coalesce[V any](
 }
 
 func coalesce(column expression, fallback any) expression {
-	if column.isDay() {
-		fallback = markDay(fallback)
-	}
+	value := expression{node: qb.Param{Value: column.asDeclared(fallback)}}
 
-	return function("COALESCE", false, column, expression{node: qb.Param{Value: fallback}}).
-		of(column.column)
+	return function("COALESCE", false, column, value).of(column.column)
 }
 
 // Lower lowercases a text column. The field is text of any Go type, such as a

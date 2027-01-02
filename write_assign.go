@@ -42,7 +42,7 @@ func setValue(field fieldPointer, v any) Assignment {
 
 // fieldParam binds a value of a column, hidden from logs if it is sensitive.
 func fieldParam(f *meta.Field, v any) qb.Param {
-	v = asDay(f, f.Bound(v))
+	v = asDeclared(f, f.Bound(v))
 
 	if f.Sensitive {
 		return qb.Param{Value: qb.Secret{V: v}}
@@ -51,38 +51,30 @@ func fieldParam(f *meta.Field, v any) qb.Param {
 	return qb.Param{Value: v}
 }
 
-// asDay marks v as a day if f, whose value it is, is declared a date, so that
-// binding keeps the day it shows and not the one it is in UTC.
-func asDay(f *meta.Field, v any) any {
-	if !f.IsDate() {
+// asDeclared marks v, a value of f, with what f is declared as, if that says how v is
+// bound: a time for a date keeps the day it shows, not the one it is in UTC.
+func asDeclared(f *meta.Field, v any) any {
+	declared := f.TimeType()
+	if declared == valuer.AnyTime || v == nil {
 		return v
 	}
 
-	return markDay(v)
-}
-
-// markDay is asDay for a value of a date column.
-func markDay(v any) any {
-	if v == nil {
+	if _, marked := v.(valuer.Typed); marked {
 		return v
 	}
 
-	if _, marked := v.(valuer.Day); marked {
-		return v
-	}
-
-	return valuer.Day{V: v}
+	return valuer.Typed{Type: declared, V: v}
 }
 
 // given returns the value the application gave, from one that was made to be
-// bound: without the marks of a secret and of a day.
+// bound: without the marks of a secret and of a column's type.
 func given(v any) any {
 	if secret, ok := v.(qb.Secret); ok {
 		v = secret.V
 	}
 
-	if day, ok := v.(valuer.Day); ok {
-		v = day.V
+	if typed, ok := v.(valuer.Typed); ok {
+		v = typed.V
 	}
 
 	return v
@@ -193,7 +185,7 @@ func fractional(node qb.Expr) bool {
 // convert it once more on the way in: a timestamptz goes into a timestamp or a
 // date by the session's time zone, so the row got another time (#768).
 func caseInto(f *meta.Field, node qb.Expr) qb.Expr {
-	return castCase(daysInCase(node, f), f.Storage.Enum, plainType(f.Storage.Type))
+	return castCase(caseAsDeclared(node, f), f.Storage.Enum, plainType(f.Storage.Type))
 }
 
 // precision is the length or precision of a type, as in numeric(10,2).
@@ -208,7 +200,7 @@ func caseBeside(f *meta.Field, node qb.Expr) qb.Expr {
 	}
 
 	return castCase(
-		daysInCase(node, f),
+		caseAsDeclared(node, f),
 		f.Storage.Enum,
 		precision.ReplaceAllString(plainType(f.Storage.Type), ""),
 	)
@@ -284,24 +276,24 @@ func castCaseIntoEnum(node qb.Expr, enum *meta.Enum) qb.Expr {
 	return out
 }
 
-// daysInCase marks the values of a CASE that sets f as days, if f is a date.
-func daysInCase(node qb.Expr, f *meta.Field) qb.Expr {
+// caseAsDeclared marks the values of a CASE that sets f with what f is declared as.
+func caseAsDeclared(node qb.Expr, f *meta.Field) qb.Expr {
 	c, ok := node.(qb.Case)
-	if !ok || !f.IsDate() {
+	if !ok || f.TimeType() == valuer.AnyTime {
 		return node
 	}
 
 	mark := func(e qb.Expr) qb.Expr {
 		p, ok := qb.ParamOf(e)
 		if !ok {
-			return daysInCase(e, f)
+			return caseAsDeclared(e, f)
 		}
 
 		if secret, ok := p.Value.(qb.Secret); ok {
-			return qb.Param{Value: qb.Secret{V: asDay(f, secret.V)}}
+			return qb.Param{Value: qb.Secret{V: asDeclared(f, secret.V)}}
 		}
 
-		return qb.Param{Value: asDay(f, p.Value)}
+		return qb.Param{Value: asDeclared(f, p.Value)}
 	}
 
 	out := qb.Case{Whens: slices.Clone(c.Whens), Else: mark(c.Else)}
