@@ -30,10 +30,15 @@ type Note struct {
 	Score    int
 }
 
-// Configure gives the constraints names to compare with.
-func (n *Note) Configure(b *ant.ModelBuilder[Note]) {
+// Configure gives the constraints names to compare with, and keeps a Parent that
+// has notes.
+func (Note) Configure(b *ant.ModelBuilder[Note]) {
+	b.BelongsTo(&Notes.Parent).ForeignKey(&Notes.ParentID).OnDelete(ant.Restrict)
 	b.Check("score_not_negative", "score >= 0")
 }
+
+// Notes names Note's columns.
+var Notes = ant.Fields[Note]()
 
 // DB holds both.
 type DB struct {
@@ -119,6 +124,7 @@ func failures(t *testing.T, target testdb.Target, driver string) {
 	}{
 		{"unique", insert(own, "'first'", "0"), "23505", ant.KindConflict, ant.IsUniqueViolation},
 		{"foreign key", insert("999", "'b'", "0"), "23503", ant.KindConflict, ant.IsForeignKeyViolation},
+		{"restricted delete", "DELETE FROM parents", "23503", ant.KindConflict, ant.IsForeignKeyViolation},
 		{"not null", insert(own, "NULL", "0"), "23502", ant.KindInvalid, ant.IsNotNullViolation},
 		{"check", insert(own, "'c'", "-1"), "23514", ant.KindInvalid, ant.IsCheckViolation},
 		{"missing table", "DELETE FROM missing", "42P01", ant.KindInternal, nil},
@@ -153,6 +159,8 @@ func failures(t *testing.T, target testdb.Target, driver string) {
 			case tc.name == "unique":
 				require.Contains(t, name, "name")
 			case tc.name == "foreign key" && target.Name != "sqlite":
+				require.Contains(t, name, "parent")
+			case tc.name == "restricted delete" && target.Name != "sqlite":
 				require.Contains(t, name, "parent")
 			}
 		})
